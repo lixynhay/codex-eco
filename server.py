@@ -1,3 +1,4 @@
+import candidate_index
 import query_plan
 import reranker
 import hybrid
@@ -105,6 +106,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     count = size = 0
     scan_started=perf_counter()
     block_ms=0.0
+    index_hits=index_misses=0
     for idx,rel in enumerate(sources(root,stats)):
         if idx>=20000 or count>=1500 or size>=16000000:
             stats['limited']=True
@@ -132,11 +134,14 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
             block_started=perf_counter()
             is_explicit=query_plan.matches_file(name,refs)
-            for doc in block_fn(name,lines):
+            blocks,reused=candidate_index.CACHE.get(root,name,data,lines,block_fn)
+            index_hits+=int(reused)
+            index_misses+=int(not reused)
+            name_lower=name.casefold()
+            path_weight=3*sum(t in name_lower for t in candidate_terms)
+            for doc,body_lower in blocks:
                 blocks_seen+=1
-                name_lower=doc[0].casefold()
-                body_lower=doc[3].casefold()
-                score=sum(3*(t in name_lower)+(t in body_lower) for t in candidate_terms)
+                score=path_weight+sum(t in body_lower for t in candidate_terms)
                 item=(score,-blocks_seen,doc)
                 if is_explicit and (name not in explicit or item>explicit[name]):
                     explicit[name]=item
@@ -177,6 +182,8 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     stats['explicit_matched']=len(explicit)
     stats['explicit_candidates']=sum(query_plan.matches_file(d[0],refs) for d in docs)
     stats['explicit_candidate_files']=len({d[0] for d in docs if query_plan.matches_file(d[0],refs)})
+    stats["index_hits"]=index_hits
+    stats["index_misses"]=index_misses
     stats["blocks_seen"]=blocks_seen
     stats["prefiltered"]=blocks_seen>len(docs)
     method="lexical"
@@ -292,6 +299,7 @@ def model_status():
 
 def model_control(action):
     if action=="stop":
+        candidate_index.CACHE.clear()
         try:
             reranker.RANKER.stop()
         finally:
