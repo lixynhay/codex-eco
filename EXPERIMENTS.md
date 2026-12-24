@@ -33,3 +33,47 @@ aggregate reports.
 - In rerank mode, the planner reserves excerpts for distinct references before
   extra basename matches and other ranked blocks. Tight budgets can shorten or
   omit excerpts. Coverage measures presence only. Evaluate relevance separately.
+
+## Paired Codex CLI audit
+
+Use an isolated Git checkout without private untracked files, local project
+configuration, extra integrations or hooks. Choose an approved non-sensitive
+fixture. The runner prepends the same read-only audit instruction to the task
+in both arms. The Eco arm registers only eco_context from this checkout.
+Both commands ignore user config and request read-only shell access, no web
+search and ephemeral sessions. CLI authentication is still required. Managed
+policy and provider logging can still apply. Read-only shell access does not
+restrict external tools or prevent the local model cache from being updated.
+
+    python codex_ab_test.py --root ../demo --prompt-file ../audit.txt
+
+Default mode checks the checkout, model file presence, llama-server path and
+Codex CLI flags locally. It does not test authentication, GPU, MCP startup or
+model inference. Use a CLI supporting --ignore-user-config and --ephemeral.
+Set ECO_MODEL_PATH, ECO_RERANK_PATH and ECO_LLAMA_SERVER to absolute paths if
+needed. Keep prompts outside the repositories.
+
+    python codex_ab_test.py --root ../demo --prompt-file ../audit.txt --run --answers-dir ../private-review
+
+Only use --run when authorized to submit the task and project context to Codex
+and consume quota for two runs. For reproducibility pass --model with an available
+model identifier and --effort low, medium or high. Default effort is medium.
+Use --eco-first for the opposite order. There are no automatic experiment retries.
+A failure can still consume tokens. Default timeout is 900 seconds per arm.
+If interrupted, check for leftover CLI or model processes.
+
+The runner checks HEAD and tracked changes before and after each arm. Untracked
+and ignored files are outside that check. The optional new answer directory must
+be outside both projects. Keep baseline.md and eco.md private. Without that option
+the final texts are discarded. Raw JSONL is processed in memory. Only the aggregate
+report is printed to stdout. Verify the Eco arm actually produced reranked snippets.
+Tool counts cover completed command, MCP, generic tool, web and collaboration
+events. The runner rejects unexpected MCP, web or collaboration calls and file
+change events. Unrecognized event types may not be counted.
+
+For each metric, saved = baseline minus Eco. A negative value means increased
+usage. Cached input and reasoning are subsets of input and output respectively.
+Elapsed time includes startup. Token differences do not measure quota percentages.
+A completed comparison leaves quality_verified false. Review both answers against
+the same checklist for grounded file references, coverage, risks, actionable steps
+and unsupported claims. Compare costs only alongside the assessments.
