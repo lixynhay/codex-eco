@@ -8,7 +8,7 @@ import os
 import sqlite3
 import uuid
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 FIELDS = "session stamp version mode failed files snippets repeated chars ms limited read_errors".split()
 SCHEMA = """CREATE TABLE IF NOT EXISTS calls(
  id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, stamp TEXT, version TEXT,

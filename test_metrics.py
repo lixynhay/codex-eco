@@ -85,8 +85,8 @@ class Metrics(unittest.TestCase):
                         for i,(m,p) in enumerate(messages))
         responses=subprocess.check_output([sys.executable,server.__file__],input=payload.encode())
         results=[json.loads(line)["result"] for line in responses.splitlines()]
-        self.assertEqual(results[0]["serverInfo"]["version"],"0.2.0")
-        self.assertEqual(len(results[1]["tools"]),4)
+        self.assertEqual(results[0]["serverInfo"]["version"],"0.3.0")
+        self.assertEqual(len(results[1]["tools"]),6)
         self.assertEqual(len(results),7)
         self.assertFalse(any(r["isError"] for r in results[2:]))
 

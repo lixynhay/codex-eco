@@ -1,3 +1,4 @@
+from engine import ENGINE
 from telemetry import Meter, VERSION
 from time import perf_counter
 import json, sys, pathlib, subprocess, re
@@ -159,6 +160,9 @@ def tool(name, desc, props, required=()):
 STRING = {"type":"string"}
 ID = {"type":"integer","minimum":1}
 TOOLS = [
+    tool("eco_model_status","Inspect local llama-server, GPU 0 and model without starting.",{}),
+    tool("eco_model_control","Explicit local embedding smoke test or stop owned server.",
+         {"action":{"type":"string","enum":["start","stop"]}},("action",)),
     tool("eco_context","Search tracked code or ordinary folders. Use identifiers.",
          dict(root=STRING,query=STRING,max_chars=dict(ID,minimum=1000,maximum=30000)),
          ("root","query")),
@@ -185,7 +189,8 @@ def call(name, args):
                 raise ValueError("Expected string root and query")
             text = search(args["root"],args["query"],args.get("max_chars",12000),meta)
         else:
-            func = {"eco_history":meter.read,"eco_stats":meter.stats,
+            func = {"eco_model_status":ENGINE.status,"eco_model_control":ENGINE.control,
+                    "eco_history":meter.read,"eco_stats":meter.stats,
                     "eco_benchmark":meter.benchmark}[name]
             text = json.dumps(func(**args),separators=(",",":"))
     except Exception as exc:
