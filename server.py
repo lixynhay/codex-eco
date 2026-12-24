@@ -116,6 +116,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             continue
         p = root/rel
         try:
+            # Tracked files deleted before scanning are normal worktree state.
+            if not os.path.lexists(p):
+                continue
             if any(linked(q) for q in itertools.takewhile(lambda q:q!=root,[p,*p.parents])):
                 continue
             if not p.resolve().is_relative_to(root) or not p.is_file() or p.stat().st_size>250000:
