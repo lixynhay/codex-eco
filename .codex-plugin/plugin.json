@@ -1,0 +1,1 @@
+{"name":"codex-eco","version":"0.1.1","description":"Compact local repository context","skills":"./skills/","mcpServers":"./.mcp.json","interface":{"displayName":"Codex Eco","shortDescription":"Compact repository context","longDescription":"Local deterministic repository search with bounded output."}}

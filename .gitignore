@@ -1,0 +1,33 @@
+# Python bytecode and build output
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments and tool caches
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pyright/
+.tox/
+.nox/
+.hypothesis/
+.cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Machine-local configuration
+/.mcp.json
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.toml
+.python-version
+.idea/
+.vscode/

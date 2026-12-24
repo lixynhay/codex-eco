@@ -1,0 +1,20 @@
+{
+  "name": "codex-eco-local",
+  "interface": {
+    "displayName": "Codex Eco Local"
+  },
+  "plugins": [
+    {
+      "name": "codex-eco",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
