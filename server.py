@@ -220,13 +220,24 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     meta.update(stats, files=count, chunks=[], root=str(root))
     n=0
     meta["ranked_files"]=list(dict.fromkeys(h[-3] for h in sorted(hits)))
-    for *_,chunk in sorted(hits):
+    ordered=sorted(hits)
+    adaptive=method=="rerank" and len(query)>1536 and bool(explicit)
+    if adaptive:
+        # Reserve evidence from the semantic shortlist, not invented file reads.
+        best={}
+        for hit in sorted(ranked):
+            if hit[2] in explicit:
+                best.setdefault(hit[2],hit)
+        priority=list(best.values())[:8]
+        keys={(h[2],h[3]) for h in priority}
+        ordered=priority+[h for h in ordered if (h[2],h[3]) not in keys]
+    for *_,chunk in ordered:
         if method=="hybrid" and n<3:
             slots=min(3,len(meta["ranked_files"]))-n
             allowance=(max_chars-190-len(output))//max(1,slots)-2
             if allowance>60 and len(chunk)>allowance:
                 chunk=chunk[:allowance-1]+"…"
-        if method!="lexical" and n>=(4 if method=="rerank" else 5):
+        if method!="lexical" and n>=((min(12,max(4,len(explicit)+4)) if adaptive else 4) if method=="rerank" else 5):
             break
         if method!="lexical" and len(chunk)>max_chars-200 and not n:
             chunk=chunk[:max_chars-201]+"…"
@@ -237,6 +248,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     if method=="rerank" and meta["semantic_blocks"]:
         reranker.anchor(meta["chunks"],meta["semantic_blocks"][0])
         output="\n\n".join(meta["chunks"])
+    returned={chunk.split("\n",1)[0].rsplit(":",1)[0] for chunk in meta["chunks"]}
+    meta["explicit_output_files"]=sum(name in explicit for name in returned)
+    meta["explicit_missing_files"]=max(0,len(explicit)-meta["explicit_output_files"])
     header=(f"Eco {VERSION} mode={stats['mode']}{suffix} files={count} snippets={n} "
             f"errors={stats['errors']} limited={int(stats['limited'])} partial chars=00000\n")
     result=header+(output.rstrip() or 'No excerpts fit. Check keywords and scope.')
