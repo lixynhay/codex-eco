@@ -1,3 +1,6 @@
+import content_guard
+import candidate_index
+import query_plan
 import reranker
 import hybrid
 import semantic
@@ -7,7 +10,7 @@ from time import perf_counter
 import json, sys, pathlib, subprocess, re
 import os, stat, itertools, collections, heapq, shutil
 
-EXT = set(".py .ts .tsx .js .jsx .go .rs .java .cs .cpp .c .h .rb .php .vue .svelte .ps1 .psm1 .bat .cmd .sh .kt .kts .gradle .md".split())
+EXT = set(".py .ts .tsx .js .jsx .go .rs .java .cs .cpp .c .h .rb .php .vue .svelte .ps1 .psm1 .bat .cmd .sh .kt .kts .gradle .md .html .htm .css .scss .xml .yaml .yml .json .toml .conf .sql .rst .mdx".split())
 SKIP = set("vendor node_modules secrets credentials build dist snapshots system-images cache __pycache__".split())
 
 def eligible(rel):
@@ -16,11 +19,12 @@ def eligible(rel):
         return False
     if tuple(x.lower() for x in parts[:2]) == ('.android', 'avd'):
         return len(parts)==4 and parts[2].lower().endswith('.avd') and parts[3].lower()=='config.ini'
-    if any(x.startswith('.') or x.lower() in SKIP for x in parts):
+    workflow = len(parts)==3 and parts[:2]==('.github','workflows') and rel.suffix.lower() in ('.yml','.yaml')
+    if any((x.startswith('.') and not (workflow and i==0)) or x.lower() in SKIP for i,x in enumerate(parts)):
         return False
-    if re.search(r'password|credential|secret|private.key|access.token', rel.name, re.I):
+    if re.search(r'password|credential|secret|private.key|access.token', rel.as_posix(), re.I):
         return False
-    return rel.suffix.lower() in EXT or rel.name.lower() in ('source.properties','config.ini')
+    return rel.suffix.lower() in EXT or rel.name.lower() in ('source.properties','config.ini','dockerfile','makefile','robots.txt') or rel.name.lower().startswith('dockerfile.')
 
 def linked(p):
     s = p.lstat()
@@ -45,7 +49,7 @@ def walk(root, stats):
                         if rel.parts[0].lower()=='.android':
                             if len(rel.parts)>3 or (len(rel.parts)>1 and rel.parts[1].lower()!='avd'):
                                 continue
-                        elif entry.name.startswith('.'):
+                        elif entry.name.startswith('.') and rel.parts!=('.github',):
                             continue
                         if len(rel.parts)<10:
                             queue.append(p)
@@ -81,7 +85,14 @@ def sources(root, stats):
 def search(root, query, max_chars, meta, search_mode="lexical"):
     if search_mode not in ("lexical","semantic","hybrid","rerank"):
         raise ValueError("Expected lexical, semantic, hybrid or rerank")
+    started=perf_counter()
     docs=[]
+    candidates=[]
+    explicit={}
+    matched_refs=set()
+    refs=query_plan.file_references(query)
+    blocks_seen=0
+    candidate_terms=list(dict.fromkeys(re.findall(r'\w{2,}',query[:16000].casefold())))[:256]
     block_fn=reranker.named_blocks if search_mode=='rerank' else semantic.blocks
     reason=""
     root = pathlib.Path(root).resolve(strict=True)
@@ -95,6 +106,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     stats = dict(entries=0,errors=0,limited=False)
     hits = []
     count = size = 0
+    scan_started=perf_counter()
+    block_ms=0.0
+    index_hits=index_misses=0
     for idx,rel in enumerate(sources(root,stats)):
         if idx>=20000 or count>=1500 or size>=16000000:
             stats['limited']=True
@@ -103,11 +117,34 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             continue
         p = root/rel
         try:
+            # Tracked files deleted before scanning are normal worktree state.
+            if not os.path.lexists(p):
+                continue
             if any(linked(q) for q in itertools.takewhile(lambda q:q!=root,[p,*p.parents])):
                 continue
             if not p.resolve().is_relative_to(root) or not p.is_file() or p.stat().st_size>250000:
                 continue
-            data = p.read_bytes()
+            before=p.stat()
+            with p.open('rb') as stream:
+                opened=os.fstat(stream.fileno())
+                data=stream.read(250001)
+                after=os.fstat(stream.fileno())
+            current=p.stat()
+            def signature(s):
+                return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+            # Windows path and handle stat may report different identity metadata.
+            # Compare like with like, and compare identity across APIs on POSIX.
+            cross_changed=(os.name!='nt' and signature(before)!=signature(opened))
+            if (len(data)>250000 or len(data)!=after.st_size or
+                before.st_size!=opened.st_size or cross_changed or
+                signature(before)!=signature(current) or signature(opened)!=signature(after) or
+                any(linked(q) for q in itertools.takewhile(lambda q:q!=root,[p,*p.parents])) or
+                not p.resolve().is_relative_to(root)):
+                stats['errors']+=1
+                continue
+            if size+len(data)>16000000:
+                stats['limited']=True
+                break
             size += len(data)
             encoding = 'utf-16' if data.startswith((b'\xff\xfe',b'\xfe\xff')) else 'utf-8-sig'
             source = data.decode(encoding)
@@ -117,15 +154,30 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             stats['errors']+=1
             continue
         count+=1
-        lines = source.splitlines()
+        sanitized=content_guard.redact(source)
+        stats['redacted_files']=stats.get('redacted_files',0)+int(sanitized!=source)
+        lines = sanitized.splitlines()
         name = rel.as_posix()
+        matched_refs.update(ref for ref in refs if query_plan.matches_file(name,(ref,)))
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
-            for doc in block_fn(name,lines):
-                if len(docs)>=semantic.LIMIT:
-                    reason="capacity"
-                    docs.clear()
-                    break
-                docs.append(doc)
+            block_started=perf_counter()
+            is_explicit=query_plan.matches_file(name,refs)
+            blocks,reused=candidate_index.CACHE.get(root,name,sanitized.encode('utf-8'),lines,block_fn)
+            index_hits+=int(reused)
+            index_misses+=int(not reused)
+            name_lower=name.casefold()
+            path_weight=3*sum(t in name_lower for t in candidate_terms)
+            for doc,body_lower in blocks:
+                blocks_seen+=1
+                score=path_weight+sum(t in body_lower for t in candidate_terms)
+                item=(score,-blocks_seen,doc)
+                if is_explicit and (name not in explicit or item>explicit[name]):
+                    explicit[name]=item
+                if len(candidates)<semantic.LIMIT:
+                    heapq.heappush(candidates,item)
+                elif item>candidates[0]:
+                    heapq.heapreplace(candidates,item)
+            block_ms+=(perf_counter()-block_started)*1000
         path_score = sum(t in name.casefold() for t in terms)
         def matches():
             for i,line in enumerate(lines):
@@ -147,6 +199,21 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
                 break
         if len(hits)>500:
             hits=sorted(hits)[:250]
+    stats["timings_ms"]={"scan_and_selection":(perf_counter()-scan_started)*1000,"block_selection":block_ms}
+    reserved=sorted(explicit.values(),reverse=True)[:min(64,semantic.LIMIT)]
+    selected={item[1]:item for item in reserved}
+    for item in sorted(candidates,reverse=True):
+        if len(selected)>=semantic.LIMIT:
+            break
+        selected[item[1]]=item
+    docs=[item[2] for item in sorted(selected.values(),key=lambda item:-item[1])]
+    stats['explicit_matched']=len(explicit)
+    stats['explicit_candidates']=sum(query_plan.matches_file(d[0],refs) for d in docs)
+    stats['explicit_candidate_files']=len({d[0] for d in docs if query_plan.matches_file(d[0],refs)})
+    stats["index_hits"]=index_hits
+    stats["index_misses"]=index_misses
+    stats["blocks_seen"]=blocks_seen
+    stats["prefiltered"]=blocks_seen>len(docs)
     method="lexical"
     stats["cached"]=0
     if search_mode!="lexical":
@@ -159,13 +226,17 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         else:
             try:
                 stats["names"]=search_mode=="rerank"
+                phase=perf_counter()
                 ranked=semantic.rank(root,docs,query,ENGINE,stats)
+                stats["timings_ms"]["semantic"]=(perf_counter()-phase)*1000
                 meta["semantic_blocks"]=[h[2] for h in sorted(ranked)]
                 hits=hybrid.fuse(ranked,docs,query,meta) if search_mode=="hybrid" else ranked
                 method=search_mode
                 if search_mode=="rerank":
                     try:
+                        phase=perf_counter()
                         hits=reranker.RANKER.order(ranked,docs,query)
+                        stats["timings_ms"]["rerank"]=(perf_counter()-phase)*1000
                     except Exception as exc:
                         hits=ranked
                         method="semantic"
@@ -177,18 +248,31 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         suffix+=f" fallback={reason}"
     elif method!="lexical":
         suffix+=f" cached={stats['cached']}/{len(docs)}"
+    if stats["prefiltered"]:
+        suffix+=f" candidates={len(docs)}/{blocks_seen}"
     meta["search"]=method
     output=''
     meta.update(stats, files=count, chunks=[], root=str(root))
     n=0
     meta["ranked_files"]=list(dict.fromkeys(h[-3] for h in sorted(hits)))
-    for *_,chunk in sorted(hits):
+    ordered=sorted(hits)
+    adaptive=method=="rerank" and len(query)>1536 and bool(explicit)
+    if adaptive:
+        # Reserve evidence from the semantic shortlist, not invented file reads.
+        best={}
+        for hit in sorted(ranked):
+            if hit[2] in explicit:
+                best.setdefault(hit[2],hit)
+        priority=list(best.values())[:8]
+        keys={(h[2],h[3]) for h in priority}
+        ordered=priority+[h for h in ordered if (h[2],h[3]) not in keys]
+    for *_,chunk in ordered:
         if method=="hybrid" and n<3:
             slots=min(3,len(meta["ranked_files"]))-n
             allowance=(max_chars-190-len(output))//max(1,slots)-2
             if allowance>60 and len(chunk)>allowance:
                 chunk=chunk[:allowance-1]+"…"
-        if method!="lexical" and n>=(4 if method=="rerank" else 5):
+        if method!="lexical" and n>=((min(12,max(4,len(explicit)+4)) if adaptive else 4) if method=="rerank" else 5):
             break
         if method!="lexical" and len(chunk)>max_chars-200 and not n:
             chunk=chunk[:max_chars-201]+"…"
@@ -199,9 +283,16 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     if method=="rerank" and meta["semantic_blocks"]:
         reranker.anchor(meta["chunks"],meta["semantic_blocks"][0])
         output="\n\n".join(meta["chunks"])
+    returned={chunk.split("\n",1)[0].rsplit(":",1)[0] for chunk in meta["chunks"]}
+    meta["explicit_output_files"]=sum(name in explicit for name in returned)
+    meta["explicit_missing_files"]=max(0,len(explicit)-meta["explicit_output_files"])
+    meta["explicit_requested_refs"]=len(refs)
+    meta["explicit_unmatched_refs"]=len(set(refs)-matched_refs)
+    meta["explicit_missing_refs"]=sum(not any(query_plan.matches_file(name,(ref,)) for name in returned) for ref in refs)
     header=(f"Eco {VERSION} mode={stats['mode']}{suffix} files={count} snippets={n} "
             f"errors={stats['errors']} limited={int(stats['limited'])} partial chars=00000\n")
     result=header+(output.rstrip() or 'No excerpts fit. Check keywords and scope.')
+    stats['timings_ms']['total']=(perf_counter()-started)*1000
     return result.replace('chars=00000',f'chars={len(result):05}',1)
 
 def context(root, query, max_chars=12000):
@@ -239,6 +330,7 @@ def model_status():
 
 def model_control(action):
     if action=="stop":
+        candidate_index.CACHE.clear()
         try:
             reranker.RANKER.stop()
         finally:

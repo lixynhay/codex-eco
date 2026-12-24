@@ -110,7 +110,8 @@ class LocalEngine(unittest.TestCase):
         with patch.object(engine,"__file__",str(self.path.with_name("engine.py"))):
             self.assertEqual(engine.model_path(),self.path)
             with patch.dict(os.environ,ECO_MODEL_PATH=""):
-                self.assertEqual(engine.model_path(),local)
+                # Windows temp paths may use an 8.3 alias; compare file identity.
+                self.assertTrue(engine.model_path().samefile(local))
                 local.unlink()
                 with patch.dict(os.environ,LOCALAPPDATA=str(self.path.parent)):
                     self.assertEqual(engine.model_path(),self.path.parent/"CodexEco"/"models"/engine.MODEL)
@@ -123,5 +124,25 @@ class LocalEngine(unittest.TestCase):
         self.assertEqual(report["dimensions"],1024)
         self.assertEqual(len(self.commands),1)
         self.assertFalse(report["running"])
+
+    def test_direct_launch_timeout_cleanup(self):
+        self.e.timeout=0
+        with patch.object(engine,"request",return_value={"status":"loading"}), patch.object(
+                self.e,"stop",wraps=self.e.stop) as stop:
+            with self.assertRaises(TimeoutError):
+                self.e.launch()
+            self.assertEqual(stop.call_count,2)
+        self.assertEqual(len(self.commands),1)
+        self.assertIsNone(self.e.proc)
+        self.assertIsNone(self.e.port)
+        self.assertIsNone(self.e.timer)
+
+    def test_direct_launch_idle(self):
+        self.e.launch()
+        child=self.e.proc
+        self.assertIsNotNone(self.e.timer)
+        self.e.launch()
+        self.assertIs(self.e.proc,child)
+        self.assertEqual(len(self.commands),1)
 
 real_gpu=engine.gpu
