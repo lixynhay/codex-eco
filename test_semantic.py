@@ -91,3 +91,15 @@ class Semantic(unittest.TestCase):
         with patch.object(semantic,"cache",side_effect=OSError()):
             self.assertIn("fallback=OSError",self.query("WaitForBoot"))
         self.embed.assert_not_called()
+
+    def test_corrupt_cache(self):
+        self.query()
+        path=next((self.root/"db"/"vectors").glob("*.sqlite3"))
+        damaged=b"not a sqlite database"
+        path.write_bytes(damaged)
+        meta={}
+        result=server.search(self.root,"WaitForBoot",4000,meta,"semantic")
+        self.assertIn("search=semantic",result)
+        self.assertNotIn("fallback=",result)
+        self.assertTrue(meta["cache_degraded"])
+        self.assertEqual(path.read_bytes(),damaged)
