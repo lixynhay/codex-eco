@@ -34,17 +34,17 @@ def unit(vec):
     return [v/length for v in vec]
 
 
-def cache(root):
+def cache(root,namespace='vectors'):
     base = os.getenv("ECO_DATA_DIR") or Path(os.getenv("LOCALAPPDATA") or
                                             Path.home()/".local"/"share")/"CodexEco"
-    folder = Path(base)/"vectors"
+    folder = Path(base)/namespace
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     file = sha256(os.fsencode(root)).hexdigest()+".sqlite3"
     return sqlite3.connect(folder/file, timeout=0.2)
 
 
 def rank(root, docs, query, engine, stats):
-    with closing(cache(root)) as db:
+    with closing(cache(root,'vectors_names') if stats.get('names') else cache(root)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS vectors(k BLOB PRIMARY KEY,v BLOB)")
         prompt = ("Instruct: Retrieve source code or documentation relevant to the question"
                   +"\nQuery: "+query[:512])

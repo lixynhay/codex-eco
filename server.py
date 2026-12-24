@@ -1,3 +1,4 @@
+import reranker
 import hybrid
 import semantic
 from engine import ENGINE
@@ -78,9 +79,10 @@ def sources(root, stats):
     yield from walk(root, stats)
 
 def search(root, query, max_chars, meta, search_mode="lexical"):
-    if search_mode not in ("lexical","semantic","hybrid"):
-        raise ValueError("Expected lexical, semantic or hybrid")
+    if search_mode not in ("lexical","semantic","hybrid","rerank"):
+        raise ValueError("Expected lexical, semantic, hybrid or rerank")
     docs=[]
+    block_fn=reranker.named_blocks if search_mode=='rerank' else semantic.blocks
     reason=""
     root = pathlib.Path(root).resolve(strict=True)
     if not root.is_dir() or root==root.parent or root==pathlib.Path.home():
@@ -118,7 +120,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         lines = source.splitlines()
         name = rel.as_posix()
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
-            for doc in semantic.blocks(name,lines):
+            for doc in block_fn(name,lines):
                 if len(docs)>=semantic.LIMIT:
                     reason="capacity"
                     docs.clear()
@@ -156,10 +158,18 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             reason=reason or "empty"
         else:
             try:
+                stats["names"]=search_mode=="rerank"
                 ranked=semantic.rank(root,docs,query,ENGINE,stats)
                 meta["semantic_blocks"]=[h[2] for h in sorted(ranked)]
                 hits=hybrid.fuse(ranked,docs,query,meta) if search_mode=="hybrid" else ranked
                 method=search_mode
+                if search_mode=="rerank":
+                    try:
+                        hits=reranker.RANKER.order(ranked,docs,query)
+                    except Exception as exc:
+                        hits=ranked
+                        method="semantic"
+                        reason="rank_"+type(exc).__name__[:20]
             except Exception as exc:
                 reason=type(exc).__name__[:26]
     suffix=f" search={method}"
@@ -178,7 +188,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             allowance=(max_chars-190-len(output))//max(1,slots)-2
             if allowance>60 and len(chunk)>allowance:
                 chunk=chunk[:allowance-1]+"…"
-        if method!="lexical" and n>=5:
+        if method!="lexical" and n>=(4 if method=="rerank" else 5):
             break
         if method!="lexical" and len(chunk)>max_chars-200 and not n:
             chunk=chunk[:max_chars-201]+"…"
@@ -186,6 +196,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             output+=chunk+'\n\n'
             meta["chunks"].append(chunk)
             n+=1
+    if method=="rerank" and meta["semantic_blocks"]:
+        reranker.anchor(meta["chunks"],meta["semantic_blocks"][0])
+        output="\n\n".join(meta["chunks"])
     header=(f"Eco {VERSION} mode={stats['mode']}{suffix} files={count} snippets={n} "
             f"errors={stats['errors']} limited={int(stats['limited'])} partial chars=00000\n")
     result=header+(output.rstrip() or 'No excerpts fit. Check keywords and scope.')
@@ -207,10 +220,10 @@ STRING = {"type":"string"}
 ID = {"type":"integer","minimum":1}
 TOOLS = [
     tool("eco_model_status","Inspect local llama-server, GPU 0 and model without starting.",{}),
-    tool("eco_model_control","Explicit local embedding smoke test or stop owned server.",
+    tool("eco_model_control","Explicit local embedding smoke test or stop both owned servers.",
          {"action":{"type":"string","enum":["start","stop"]}},("action",)),
-    tool("eco_context","Lexical by default. Explicit semantic and hybrid modes embed tracked Git snippets locally.",
-         dict(root=STRING,query=STRING,search_mode={"type":"string","enum":["lexical","semantic","hybrid"]},max_chars=dict(ID,minimum=1000,maximum=30000)),
+    tool("eco_context","Lexical by default. Explicit rerank uses local embedding and BF16 on tracked Git files.",
+         dict(root=STRING,query=STRING,search_mode={"type":"string","enum":["lexical","semantic","hybrid","rerank"]},max_chars=dict(ID,minimum=1000,maximum=30000)),
          ("root","query")),
     tool("eco_stats","Current MCP process context counters.",{}),
     tool("eco_history","Recent Eco calls across processes, newest first.",
@@ -218,6 +231,20 @@ TOOLS = [
     tool("eco_benchmark","Compare two successful Eco history IDs for the same task.",
          dict(baseline=ID,candidate=ID),("baseline","candidate"))
 ]
+
+
+def model_status():
+    return dict(ENGINE.status(),reranker=reranker.RANKER.status())
+
+
+def model_control(action):
+    if action=="stop":
+        try:
+            reranker.RANKER.stop()
+        finally:
+            ENGINE.control(action)
+        return dict(running=False,reranker_running=False)
+    return ENGINE.control(action)
 
 
 def call(name, args):
@@ -235,7 +262,7 @@ def call(name, args):
                 raise ValueError("Expected string root and query")
             text = search(args["root"],args["query"],args.get("max_chars",12000),meta,args.get("search_mode","lexical"))
         else:
-            func = {"eco_model_status":ENGINE.status,"eco_model_control":ENGINE.control,
+            func = {"eco_model_status":model_status,"eco_model_control":model_control,
                     "eco_history":meter.read,"eco_stats":meter.stats,
                     "eco_benchmark":meter.benchmark}[name]
             text = json.dumps(func(**args),separators=(",",":"))
