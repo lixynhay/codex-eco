@@ -61,7 +61,9 @@ def run(root,prompt,repeats,max_chars,show_context=False):
             rows.append(dict(repeat=i+1,search_ms=round(elapsed,2),
                 actual_mode=meta["search"],fallback=" fallback=" in output.splitlines()[0],
                 errors=meta["errors"],limited=meta["limited"],cached=meta["cached"],
-                blocks_seen=meta.get("blocks_seen"),chars=len(output),
+                blocks_seen=meta.get("blocks_seen"),
+                explicit_matched=meta.get("explicit_matched",0),
+                explicit_candidate_files=meta.get("explicit_candidate_files",0),chars=len(output),
                 timings_ms={k:round(v,2) for k,v in meta.get("timings_ms",{}).items()},
                 _output=output))
         start=time.perf_counter()
