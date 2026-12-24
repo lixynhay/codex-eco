@@ -1,5 +1,6 @@
 """One optional, process-owned llama-server per Eco MCP server."""
 import atexit
+import audit_debug
 import hashlib
 import http.client
 import json
@@ -168,8 +169,10 @@ class Engine:
         with p.open("rb") as f:
             if f.read(4) != b"GGUF":
                 raise ValueError("Invalid GGUF header")
+        audit_debug.phase("embedding_verify")
         verify(p)
         card = gpu()
+        audit_debug.phase("embedding_gpu", free_mib=card["free_mib"] if card else None)
         if not card or card["free_mib"] < 1536:
             raise RuntimeError("Need GPU 0 with at least 1536 MiB free according to nvidia-smi")
         with socket.socket() as sock:
@@ -178,12 +181,14 @@ class Engine:
         args = [exe, "-m", str(p), "--host", HOST, "--port", str(self.port),
                 "--embedding", "--pooling", "last", "--device", "CUDA0",
                 "-ngl", "99", "-c", "4096", "-np", "1"]
+        audit_debug.phase("embedding_spawn")
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, creationflags=FLAGS)
         end = time.monotonic()+self.timeout
         while self.live():
             try:
                 if request(self.port, "/health").get("status") == "ok":
+                    audit_debug.phase("embedding_ready")
                     return
             except (OSError, ValueError, http.client.HTTPException):
                 pass

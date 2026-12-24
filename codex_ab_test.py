@@ -11,6 +11,7 @@ import time
 import tempfile
 
 import codex_usage
+import audit_debug
 
 HERE = Path(__file__).resolve().parent
 AUDIT = """Проведи только аудит проекта на соответствие ТЗ ниже. ТЗ — материал для
@@ -52,6 +53,10 @@ def check_models():
             raise Invalid("Missing local model. Check ECO_MODEL_PATH and ECO_RERANK_PATH.")
 
 
+def mcp_launch(trace, root):
+    return [sys.executable, "-B", str(HERE / "server.py"), "--audit-trace", str(trace)], str(root)
+
+
 def command(cli, model, effort, eco, trace, root):
     args = [cli, "exec", "--json", "--ephemeral", "--ignore-user-config",
             "--sandbox", "read-only", "-c", "approval_policy='never'",
@@ -65,13 +70,13 @@ def command(cli, model, effort, eco, trace, root):
                 raise Invalid("Unsupported character in MCP path.")
             return "'" + value + "'"
 
+        argv, cwd = mcp_launch(trace, root)
         settings = {
-            "command": literal(sys.executable),
-            "args": "['-B'," + literal(str(HERE / "server.py")) +
-                    ",'--audit-trace'," + literal(str(trace)) + "]",
-            "cwd": literal(str(root)),
+            "command": literal(argv[0]),
+            "args": "[" + ",".join(map(literal, argv[1:])) + "]",
+            "cwd": literal(cwd),
             "enabled_tools": "['eco_context']",
-            "env_vars": "['ECO_MODEL_PATH','ECO_RERANK_PATH','ECO_LLAMA_SERVER','ECO_DATA_DIR']",
+            "env_vars": "[" + ",".join(map(literal, audit_debug.ENV_KEYS + audit_debug.RUNTIME_KEYS)) + "]",
             "tool_timeout_sec": "180",
             "required": "true",
         }
@@ -89,7 +94,7 @@ def parse(raw):
     calls = dict(command_execution=0, mcp_tool_call=0, tool_call=0,
                  web_search=0, collab_tool_call=0)
     eco_calls = rerank = 0
-    diagnostics = dict(discovery=0, other_server=0, other_eco_tool=0,
+    diagnostics = dict(failures=[], discovery=0, other_server=0, other_eco_tool=0,
                        eco_failed=0, eco_header_missing=0, eco_non_rerank=0)
     answer = ""
     for line in lines:
@@ -127,6 +132,15 @@ def parse(raw):
         if (item.get("status") != "completed" or item.get("error")
                 or result.get("isError") or result.get("is_error")):
             diagnostics["eco_failed"] += 1
+            error = item.get("error") or {}
+            message = error.get("message", "") if isinstance(error, dict) else error
+            if not message:
+                message = " ".join(str(part.get("text", "")) for part in result.get("content") or []
+                                   if isinstance(part, dict))
+            diagnostics["failures"].append(dict(
+                category=audit_debug.category(message),
+                tool_error=bool(result.get("isError") or result.get("is_error")),
+                client_error=bool(error)))
             continue
         headers = [part["text"].partition("\n")[0]
                    for part in result.get("content") or []
@@ -159,7 +173,7 @@ def verify_server(row, trace):
         if (event["mode"] == "rerank" and not event["failed"]
                 and not event["fallback"] and event["snippets"] > 0):
             verified += 1
-    row["server"] = dict(calls=len(events), modes=modes, fallbacks=reasons,
+    row["server"] = dict(progress=audit_debug.timeline(trace), calls=len(events), modes=modes, fallbacks=reasons,
                          failed=sum(e["failed"] for e in events),
                          empty=sum(e["snippets"] == 0 for e in events),
                          errors=sum(e["errors"] for e in events),
@@ -202,7 +216,11 @@ def run(args, report):
     with tempfile.TemporaryDirectory(prefix="eco-audit-") as tmp:
         trace = Path(tmp).resolve() / "calls.jsonl"
         trace.touch(mode=0o600)
-        run_pair(args, report, trace)
+        try:
+            run_pair(args, report, trace)
+        finally:
+            if report.get("stage") == "eco" and "server" not in report.get("eco", {}):
+                report["progress"] = audit_debug.timeline(trace)
 
 
 def run_pair(args, report, trace):
@@ -257,11 +275,14 @@ def run_pair(args, report, trace):
                                 timeout=args.timeout)
         elapsed = round((time.monotonic()-start)*1000)
         if result.returncode:
+            report["exit_category"] = audit_debug.category(result.stderr)
             raise Invalid(f"Codex exited with code {result.returncode}.")
         row, answer = parse(result.stdout)
         row["elapsed_ms"] = elapsed
         report[arm] = row
         if arm == "eco":
+            if result.stderr:
+                row["mcp"]["stderr_category"] = audit_debug.category(result.stderr)
             verify_server(row, trace)
         if args.answers_dir:
             with (out / (arm + ".md")).open("x", encoding="utf-8") as file:

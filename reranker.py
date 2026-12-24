@@ -1,6 +1,7 @@
 import query_plan
 """Local two-slot BF16 scorer. Used only on explicit rerank calls."""
 import atexit
+import audit_debug
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
@@ -149,6 +150,7 @@ def local(engine,path,slots):
     exe=engine.executable("llama-server")
     if not exe:
         raise RuntimeError("llama-server not found")
+    audit_debug.phase("rerank_verify")
     with path.open("rb") as f:
         hasher=hashlib.sha256()
         for block in iter(lambda: f.read(1048576),b""):
@@ -161,6 +163,7 @@ def local(engine,path,slots):
         port=sock.getsockname()[1]
     command=[exe,"-m",str(path.resolve()),"--host","127.0.0.1","--port",str(port),
              "--device","CUDA0","-ngl","99","-c",str(4096*slots),"-np",str(slots)]
+    audit_debug.phase("rerank_spawn")
     proc=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                           creationflags=engine.FLAGS)
     try:
@@ -176,6 +179,7 @@ def local(engine,path,slots):
             except (OSError,ValueError,http.client.HTTPException):
                 pass
             time.sleep(.2)
+        audit_debug.phase("rerank_ready")
         yield port,proc
     finally:
         if proc.poll() is None:
@@ -254,13 +258,16 @@ class Ranker:
         if not p.is_absolute() or not p.is_file():
             raise FileNotFoundError("Set ECO_RERANK_PATH")
         card=engine.gpu()
+        audit_debug.phase("rerank_gpu", free_mib=card["free_mib"] if card else None)
         if not card or card["free_mib"]<2560:
             raise MemoryError("Insufficient free GPU memory")
         ctx=local(engine,p,2)
         self.port,self.proc=ctx.__enter__()
         self.ctx=ctx
         try:
+            audit_debug.phase("tokenizer")
             init_ids(self.port)
+            audit_debug.phase("self_test")
             if not all(item["passed"] for item in probe(self.port,stop_on_timeout=True)):
                 raise ValueError("BF16 relevance check failed")
         except BaseException:
@@ -278,6 +285,7 @@ class Ranker:
                     if not self.live():
                         raise RuntimeError("Reranker exited")
                     return score(self.port,query_plan.neural_query(query),texts[hit[2],hit[3]])
+                audit_debug.phase("scoring", candidates=len(rows))
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     values=list(pool.map(evaluate,rows))
                 self.deadline=time.monotonic()+self.idle
