@@ -27,6 +27,9 @@ def index(records):
         if (u["total_tokens"] != u["input_tokens"] + u["output_tokens"]
                 or u["uncached_input_tokens"] != u["input_tokens"] - u["cached_input_tokens"]):
             raise ValueError("Inconsistent token counts")
+        if (u["reasoning_output_tokens"] is not None
+                and u["reasoning_output_tokens"] > u["output_tokens"]):
+            raise ValueError("Reasoning tokens exceed output tokens")
         result[key] = row
     return result
 

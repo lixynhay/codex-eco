@@ -1,3 +1,4 @@
+import query_plan
 """Local two-slot BF16 scorer. Used only on explicit rerank calls."""
 import atexit
 from concurrent.futures import ThreadPoolExecutor
@@ -118,7 +119,7 @@ def scores(port,query,docs):
     return [score(port,query,doc) for doc in docs]
 
 
-def probe(port):
+def probe(port, *, stop_on_timeout=False):
     tests=[("Which city is the capital of Italy?", "Rome is the capital of Italy.",
             "A triangle has three sides."),
            ("Как узнать длину списка в Python?", "count = len(items)",
@@ -132,6 +133,8 @@ def probe(port):
             try:
                 attempts.append(score(port,q,doc,check=True))
             except Exception as exc:
+                if stop_on_timeout and isinstance(exc,TimeoutError):
+                    raise
                 attempts.append({"error":str(exc)[:160]})
         a,b,c,d=[item.get("score") for item in attempts]
         valid=None not in (a,b,c,d)
@@ -256,9 +259,13 @@ class Ranker:
         ctx=local(engine,p,2)
         self.port,self.proc=ctx.__enter__()
         self.ctx=ctx
-        init_ids(self.port)
-        if not all(item["passed"] for item in probe(self.port)):
-            raise ValueError("BF16 relevance check failed")
+        try:
+            init_ids(self.port)
+            if not all(item["passed"] for item in probe(self.port,stop_on_timeout=True)):
+                raise ValueError("BF16 relevance check failed")
+        except BaseException:
+            self.stop()
+            raise
 
     def order(self,ranked,docs,query):
         rows=sorted(ranked)[:8]
@@ -270,7 +277,7 @@ class Ranker:
                 def evaluate(hit):
                     if not self.live():
                         raise RuntimeError("Reranker exited")
-                    return score(self.port,query[:512],texts[hit[2],hit[3]])
+                    return score(self.port,query_plan.neural_query(query),texts[hit[2],hit[3]])
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     values=list(pool.map(evaluate,rows))
                 self.deadline=time.monotonic()+self.idle

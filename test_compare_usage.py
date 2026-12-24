@@ -35,3 +35,14 @@ class CompareUsage(unittest.TestCase):
         result = compare([record(passed=False)], [record(passed=False)])
         self.assertFalse(result["quality_gate_passed"])
         self.assertIsNone(result["matched_success_savings_pct"])
+
+    def test_reasoning_bounds(self):
+        for count in (0, 20, None, 21):
+            with self.subTest(count=count):
+                row = record()
+                row["usage"]["reasoning_output_tokens"] = count
+                if count == 21:
+                    with self.assertRaises(ValueError):
+                        compare([record()], [row])
+                else:
+                    self.assertTrue(compare([record()], [row])["quality_gate_passed"])
