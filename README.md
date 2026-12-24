@@ -51,7 +51,7 @@ Neural modes operate on small Git repositories. Reranking adds Python function/c
 | NVIDIA driver | 621.47 |
 | CUDA | 13.5 reported by NVIDIA driver; standalone CUDA Toolkit not installed |
 | llama.cpp | 1.2.0-dev, build 13678, commit `8fc662071` |
-| CPU | Not recorded |
+| CPU | Intel Core i5-12400F |
 
 Linux GPU inference, macOS and other accelerators are not validated by these results.
 
