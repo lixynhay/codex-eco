@@ -34,3 +34,21 @@ htmlcov/
 
 # Local model weights
 *.gguf
+
+# Local databases and SQLite sidecars
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db-wal
+*.db-shm
+
+# Local release archives
+*.zip
+*.7z
+
+# Extracted v0.6.0 update package
+/eco060/
