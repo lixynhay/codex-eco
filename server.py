@@ -89,6 +89,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     docs=[]
     candidates=[]
     explicit={}
+    matched_refs=set()
     refs=query_plan.file_references(query)
     blocks_seen=0
     candidate_terms=list(dict.fromkeys(re.findall(r'\w{2,}',query[:16000].casefold())))[:256]
@@ -157,6 +158,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         stats['redacted_files']=stats.get('redacted_files',0)+int(sanitized!=source)
         lines = sanitized.splitlines()
         name = rel.as_posix()
+        matched_refs.update(ref for ref in refs if query_plan.matches_file(name,(ref,)))
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
             block_started=perf_counter()
             is_explicit=query_plan.matches_file(name,refs)
@@ -284,6 +286,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     returned={chunk.split("\n",1)[0].rsplit(":",1)[0] for chunk in meta["chunks"]}
     meta["explicit_output_files"]=sum(name in explicit for name in returned)
     meta["explicit_missing_files"]=max(0,len(explicit)-meta["explicit_output_files"])
+    meta["explicit_requested_refs"]=len(refs)
+    meta["explicit_unmatched_refs"]=len(set(refs)-matched_refs)
+    meta["explicit_missing_refs"]=sum(not any(query_plan.matches_file(name,(ref,)) for name in returned) for ref in refs)
     header=(f"Eco {VERSION} mode={stats['mode']}{suffix} files={count} snippets={n} "
             f"errors={stats['errors']} limited={int(stats['limited'])} partial chars=00000\n")
     result=header+(output.rstrip() or 'No excerpts fit. Check keywords and scope.')
