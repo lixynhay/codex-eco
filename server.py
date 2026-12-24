@@ -276,6 +276,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     if stats["prefiltered"]:
         suffix+=f" candidates={len(docs)}/{blocks_seen}"
     meta["search"]=method
+    meta["fallback_reason"]=reason
     output=''
     meta.update(stats, files=count, chunks=[], root=str(root))
     n=0
@@ -364,7 +365,21 @@ def model_control(action):
     return ENGINE.control(action)
 
 
-def call(name, args):
+def audit_record(meta, failed):
+    """Emit only fixed categories and counts, never request or response text."""
+    mode = meta.get("search")
+    reason = meta.get("fallback_reason", "")
+    known = {"git_required", "scan_limit", "empty", "TimeoutError", "MemoryError",
+             "RuntimeError", "ValueError", "FileNotFoundError", "OSError",
+             "ConnectionRefusedError", "OperationalError", "DatabaseError"}
+    if reason and reason.removeprefix("rank_") not in known:
+        reason = "other"
+    return dict(mode=mode if mode in ("lexical", "semantic", "hybrid", "rerank") else "unknown",
+                failed=failed, fallback=reason, snippets=len(meta.get("chunks", [])),
+                errors=meta.get("errors", 0), limited=meta.get("limited", False))
+
+
+def call(name, args, audit_trace=None):
     failed = False
     meta = {}
     start = perf_counter()
@@ -377,6 +392,8 @@ def call(name, args):
                 raise ValueError("Expected integer max_chars")
             if not all(isinstance(args.get(k),str) for k in ("root","query")):
                 raise ValueError("Expected string root and query")
+            if audit_trace is not None and pathlib.Path(args["root"]).resolve() != pathlib.Path.cwd().resolve():
+                raise ValueError("Audit root must match the current project")
             text = search(args["root"],args["query"],args.get("max_chars",12000),meta,args.get("search_mode","lexical"))
         else:
             func = {"eco_model_status":model_status,"eco_model_control":model_control,
@@ -391,10 +408,13 @@ def call(name, args):
             meter.record(meta,text,failed,(perf_counter()-start)*1000)
         except Exception:
             meter.totals["unsaved"] += 1
+        if audit_trace is not None:
+            with audit_trace.open("a", encoding="utf-8") as stream:
+                print(json.dumps(audit_record(meta, failed)), file=stream)
     return {"isError":failed,"content":[{"type":"text","text":text}]}
 
 
-def handle(m):
+def handle(m, audit_trace=None):
     method=m.get("method")
     args=m.get("params",{})
     if method=="initialize":
@@ -403,13 +423,20 @@ def handle(m):
     if method=="ping":
         return {}
     if method=="tools/list":
+        if audit_trace is not None:
+            return dict(tools=[t for t in TOOLS if t["name"] == "eco_context"])
         return dict(tools=TOOLS)
     if method=="tools/call":
-        return call(args.get("name"),args.get("arguments",{}))
+        if audit_trace is not None and args.get("name") != "eco_context":
+            raise ValueError("Audit only supports eco_context")
+        return call(args.get("name"),args.get("arguments",{}),audit_trace)
     raise ValueError("Unknown method")
 
 
 if __name__=="__main__":
+    trace = None
+    if len(sys.argv) == 3 and sys.argv[1] == "--audit-trace":
+        trace = pathlib.Path(sys.argv[2])
     for line in sys.stdin.buffer:
         try:
             m=json.loads(line)
@@ -419,7 +446,7 @@ if __name__=="__main__":
             continue
         reply=dict(jsonrpc="2.0",id=m["id"])
         try:
-            reply["result"]=handle(m)
+            reply["result"]=handle(m, trace)
         except Exception as exc:
             reply["error"]=dict(code=-32603,message=str(exc))
         print(json.dumps(reply,ensure_ascii=True),flush=True)
