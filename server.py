@@ -82,6 +82,7 @@ def sources(root, stats):
 def search(root, query, max_chars, meta, search_mode="lexical"):
     if search_mode not in ("lexical","semantic","hybrid","rerank"):
         raise ValueError("Expected lexical, semantic, hybrid or rerank")
+    started=perf_counter()
     docs=[]
     candidates=[]
     blocks_seen=0
@@ -99,6 +100,8 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     stats = dict(entries=0,errors=0,limited=False)
     hits = []
     count = size = 0
+    scan_started=perf_counter()
+    block_ms=0.0
     for idx,rel in enumerate(sources(root,stats)):
         if idx>=20000 or count>=1500 or size>=16000000:
             stats['limited']=True
@@ -124,6 +127,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         lines = source.splitlines()
         name = rel.as_posix()
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
+            block_started=perf_counter()
             for doc in block_fn(name,lines):
                 blocks_seen+=1
                 name_lower=doc[0].casefold()
@@ -134,6 +138,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
                     heapq.heappush(candidates,item)
                 elif item>candidates[0]:
                     heapq.heapreplace(candidates,item)
+            block_ms+=(perf_counter()-block_started)*1000
         path_score = sum(t in name.casefold() for t in terms)
         def matches():
             for i,line in enumerate(lines):
@@ -155,6 +160,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
                 break
         if len(hits)>500:
             hits=sorted(hits)[:250]
+    stats["timings_ms"]={"scan_and_selection":(perf_counter()-scan_started)*1000,"block_selection":block_ms}
     docs=[item[2] for item in sorted(candidates,key=lambda item:-item[1])]
     stats["blocks_seen"]=blocks_seen
     stats["prefiltered"]=blocks_seen>len(docs)
@@ -170,13 +176,17 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         else:
             try:
                 stats["names"]=search_mode=="rerank"
+                phase=perf_counter()
                 ranked=semantic.rank(root,docs,query,ENGINE,stats)
+                stats["timings_ms"]["semantic"]=(perf_counter()-phase)*1000
                 meta["semantic_blocks"]=[h[2] for h in sorted(ranked)]
                 hits=hybrid.fuse(ranked,docs,query,meta) if search_mode=="hybrid" else ranked
                 method=search_mode
                 if search_mode=="rerank":
                     try:
+                        phase=perf_counter()
                         hits=reranker.RANKER.order(ranked,docs,query)
+                        stats["timings_ms"]["rerank"]=(perf_counter()-phase)*1000
                     except Exception as exc:
                         hits=ranked
                         method="semantic"
@@ -215,6 +225,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     header=(f"Eco {VERSION} mode={stats['mode']}{suffix} files={count} snippets={n} "
             f"errors={stats['errors']} limited={int(stats['limited'])} partial chars=00000\n")
     result=header+(output.rstrip() or 'No excerpts fit. Check keywords and scope.')
+    stats['timings_ms']['total']=(perf_counter()-started)*1000
     return result.replace('chars=00000',f'chars={len(result):05}',1)
 
 def context(root, query, max_chars=12000):
