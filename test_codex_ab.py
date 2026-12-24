@@ -45,7 +45,15 @@ class Audit(unittest.TestCase):
             self.addCleanup(mock.stop)
 
     def fake(self, cmd, **kwargs):
-        if "--help" in cmd:
+        if cmd[1:3] == ["mcp", "get"]:
+            self.config_cmd = cmd
+            data = json.dumps(dict(enabled=True, enabled_tools=["eco_context"])).encode()
+        elif "--audit-trace" in cmd:
+            self.catalog_payload = kwargs["input"]
+            replies = [dict(id=1, result={}), dict(id=2, result=server.handle(
+                {"method": "tools/list"}, self.root/"catalog.jsonl"))]
+            data = "\n".join(map(json.dumps, replies)).encode()
+        elif "--help" in cmd:
             data = b"--json --ephemeral --ignore-user-config --sandbox"
         elif "--version" in cmd:
             data = b"codex-cli 1.0"
@@ -195,3 +203,70 @@ class Audit(unittest.TestCase):
         self.assertEqual([t["name"] for t in tools], ["eco_context"])
         with self.assertRaises(ValueError):
             server.handle({"method": "tools/call", "params": {"name": "eco_history"}}, trace)
+
+    def test_scoped_policy(self):
+        ab.run(self.args, self.report)
+        (base, _), (eco, _) = self.calls
+        key = "mcp_servers.eco.tools.eco_context.approval_mode='writes'"
+        self.assertIn(key, eco)
+        self.assertIn(key, self.config_cmd)
+        self.assertNotIn(key, base)
+        self.assertIn("approval_policy='never'", eco)
+        self.assertNotIn("default_tools_approval_mode", str(eco))
+        self.assertNotIn(b"tools/call", self.catalog_payload)
+        self.assertNotIn(b"PRIVATE", self.catalog_payload)
+        self.assertTrue(self.report["mcp_policy"]["live_call_verified"])
+
+    def test_dry_policy_has_no_inference(self):
+        self.args.run = False
+        ab.run(self.args, self.report)
+        self.assertTrue(self.report["mcp_policy"]["catalog_verified"])
+        self.assertFalse(self.report["mcp_policy"]["live_call_verified"])
+        self.assertFalse(self.calls)
+
+    def test_missing_annotation_stops_before_both_arms(self):
+        with patch.object(server, "handle", return_value={"tools": [{"name": "eco_context"}]}):
+            with self.assertRaisesRegex(ab.Invalid, "annotations"):
+                ab.run(self.args, self.report)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.args.answers_dir.exists())
+
+    def test_config_error_stops_before_both_arms(self):
+        def reject(cmd, **kwargs):
+            if cmd[1:3] == ["mcp", "get"]:
+                return subprocess.CompletedProcess(cmd, 1, stderr=b"PRIVATE")
+            return self.fake(cmd, **kwargs)
+        with patch.object(ab.subprocess, "run", side_effect=reject):
+            with self.assertRaisesRegex(ab.Invalid, "rejected the local MCP config"):
+                ab.run(self.args, self.report)
+        self.assertFalse(self.calls)
+        self.assertNotIn("PRIVATE", str(self.report))
+
+    def test_approval_error_before_dispatch(self):
+        events = [json.loads(line) for line in stream(True).splitlines()]
+        for event in events:
+            item = event.get("item", {})
+            if item.get("type") == "mcp_tool_call":
+                item.update(status="failed", result=None, error={
+                    "message": "MCP tool call requires approval, but approval policy is never PRIVATE"})
+        row, _ = ab.parse("\n".join(map(json.dumps, events)).encode())
+        trace = self.root / "trace.jsonl"
+        trace.touch()
+        server.handle({"method": "tools/list"}, trace)
+        ab.verify_server(row, trace)
+        self.assertEqual(ab.issues("eco", row),
+                         ["approval_policy_never", "denied_before_server_call"])
+        self.assertNotIn("PRIVATE", str(row))
+
+    def test_only_audit_catalog_has_hints(self):
+        msg = {"method": "tools/list"}
+        catalog = server.handle(msg, self.root/"trace.jsonl")["tools"]
+        self.assertEqual(catalog[0]["annotations"], dict(
+            readOnlyHint=True, destructiveHint=False, openWorldHint=False))
+        self.assertFalse(any("annotations" in t for t in server.handle(msg)["tools"]))
+
+    def test_approval_labels(self):
+        self.assertEqual(ab.audit_debug.category("user rejected MCP tool call"),
+                         "approval_user_declined")
+        self.assertEqual(ab.audit_debug.category("blocked by policy"), "approval_policy_blocked")
+        self.assertNotEqual(ab.audit_debug.category("approval policy configured"), "approval_denied")

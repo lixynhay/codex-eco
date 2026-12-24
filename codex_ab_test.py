@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -78,6 +79,7 @@ def command(cli, model, effort, eco, trace, root):
             "args": "[" + ",".join(map(literal, argv[1:])) + "]",
             "cwd": literal(cwd),
             "enabled_tools": "['eco_context']",
+            "tools.eco_context.approval_mode": "'writes'",
             "env_vars": "[" + ",".join(map(literal, forwarded)) + "]",
             "tool_timeout_sec": "180",
             "required": "true",
@@ -88,6 +90,52 @@ def command(cli, model, effort, eco, trace, root):
             c in arg for arg in args for c in "&|<>^%!()"):
         raise Invalid("Use the native Codex executable for paths with shell metacharacters.")
     return args + ["-"]
+
+
+def check_policy(argv, root, trace):
+    """Parse the real overrides in an isolated CLI and inspect the local catalog."""
+    overrides = [part for arg in argv if arg.startswith("mcp_servers.eco.")
+                 for part in ("-c", arg)]
+    # mcp get does not accept exec's --ignore-user-config. Give it an empty
+    # home and cwd so it parses only the experiment settings plus managed policy.
+    with tempfile.TemporaryDirectory(prefix="eco-config-") as home:
+        result = subprocess.run([argv[0], "mcp", "get", "eco", "--json", *overrides],
+                                cwd=home, env=dict(os.environ, CODEX_HOME=home),
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    if result.returncode:
+        raise Invalid("Codex rejected the local MCP config. Check CLI support and managed policy.")
+    config = json.loads(result.stdout)
+    if (not config.get("enabled") or config.get("enabled_tools") != ["eco_context"]
+            or "eco_context" in (config.get("disabled_tools") or [])):
+        raise Invalid("Expected only eco_context in the enabled MCP tool list.")
+    # mcp get may omit the tool policy from JSON. Check the submitted override
+    # and the annotations sent over stdio separately.
+    if "mcp_servers.eco.tools.eco_context.approval_mode='writes'" not in overrides:
+        raise Invalid("Missing scoped Eco approval mode.")
+    messages = [
+        dict(id=1, method="initialize", params=dict(protocolVersion="2024-11-05",
+             capabilities={}, clientInfo=dict(name="eco-policy-check", version="1"))),
+        dict(method="notifications/initialized"),
+        dict(id=2, method="tools/list"),
+    ]
+    payload = b"".join((json.dumps(dict(jsonrpc="2.0", **m))+"\n").encode() for m in messages)
+    # Keep these lifecycle records out of the audit trace.
+    launch, cwd = mcp_launch(trace.with_name("catalog.jsonl"), root)
+    proc = subprocess.run(launch, cwd=cwd, input=payload, capture_output=True, timeout=20)
+    if proc.returncode:
+        raise Invalid("Local Eco catalog process failed.")
+    replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    if ([r.get("id") for r in replies] != [1, 2] or "result" not in replies[0]):
+        raise Invalid("Unexpected MCP initialization response.")
+    tools = replies[1].get("result", {}).get("tools", [])
+    if [t.get("name") for t in tools] != ["eco_context"]:
+        raise Invalid("Audit catalog must expose only eco_context.")
+    hints = tools[0].get("annotations", {})
+    if (hints.get("readOnlyHint") is not True or hints.get("destructiveHint") is not False
+            or hints.get("openWorldHint") is not False):
+        raise Invalid("Missing or unsafe Eco audit annotations.")
+    return dict(config_parsed=True, tool="eco_context", requested_mode="writes",
+                catalog_verified=True, live_call_verified=False)
 
 
 def parse(raw):
@@ -191,6 +239,17 @@ def issues(arm, row):
         errors.append("unexpected_external_tool")
     if calls["mcp_tool_call"] != row["eco_calls"] + row["mcp"]["discovery"]:
         errors.append("unexpected_mcp")
+    if arm == "eco":
+        denied = [failure["category"] for failure in row["mcp"]["failures"]
+                  if failure["client_error"] and failure["category"].startswith("approval_")]
+        if denied:
+            errors.extend(dict.fromkeys(denied))
+            steps = row.get("server", {}).get("progress", {}).get("steps", [])
+            stages = {step["stage"] for step in steps}
+            if "tools/list" in stages and "tools/call" not in stages:
+                errors.append("denied_before_server_call")
+                if row["eco_calls"] == len(denied) and not row.get("server", {}).get("calls"):
+                    return errors
     if arm == "baseline" and row["eco_calls"]:
         errors.append("baseline_used_eco")
     if arm == "eco" and row.get("server", {}).get("calls") != row["eco_calls"]:
@@ -258,6 +317,9 @@ def run_pair(args, report, trace):
     commands = {arm: command(cli, args.model, args.effort, arm == "eco", trace, root)
                 for arm in order}
     report["order"] = list(order)
+    report["stage"] = "policy_preflight"
+    report["mcp_policy"] = check_policy(commands["eco"], root, trace)
+    report.pop("stage")
     if args.answers_dir:
         out = args.answers_dir.resolve()
         if out.exists() or out.is_relative_to(root) or out.is_relative_to(HERE):
@@ -292,6 +354,8 @@ def run_pair(args, report, trace):
         if snapshot(root) != initial:
             raise Invalid("Tracked files changed during audit.")
         problems = issues(arm, row)
+        if arm == "eco" and not problems:
+            report["mcp_policy"]["live_call_verified"] = True
         if args.answers_dir:
             summary = dict(arm=arm, metrics=row, issues=problems, quality_verified=False,
                            codex_version=version, model_requested=report["model_requested"],
