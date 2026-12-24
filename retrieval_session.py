@@ -24,6 +24,8 @@ def run(root, prompts, modes, repeats, max_chars):
                                      blocks_seen=meta.get("blocks_seen"),
                 explicit_matched=meta.get("explicit_matched",0),
                 explicit_candidate_files=meta.get("explicit_candidate_files",0),
+                explicit_output_files=meta.get("explicit_output_files",0),
+                explicit_missing_files=meta.get("explicit_missing_files",0),
                                      prefiltered=meta.get("prefiltered"),
                                      snippets=len(meta["chunks"]), errors=meta["errors"],
                                      limited=meta["limited"],
