@@ -451,7 +451,12 @@ def handle(m, audit_trace=None):
         return {}
     if method=="tools/list":
         if audit_trace is not None:
-            return dict(tools=[t for t in TOOLS if t["name"] == "eco_context"])
+            # Scope the hints to the project-bound audit server. The normal
+            # server accepts caller-specified roots and retains its own policy.
+            context = next(t for t in TOOLS if t["name"] == "eco_context")
+            return dict(tools=[dict(context, annotations={
+                "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False,
+            })])
         return dict(tools=TOOLS)
     if method=="tools/call":
         if audit_trace is not None and args.get("name") != "eco_context":

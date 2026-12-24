@@ -48,8 +48,8 @@ restrict external tools or prevent the local model cache from being updated.
     python codex_ab_test.py --root ../demo --prompt-file ../audit.txt
 
 Default mode checks the checkout, model file presence, llama-server path and
-Codex CLI flags locally. It does not test authentication, GPU, MCP startup or
-model inference. Use a CLI supporting --ignore-user-config and --ephemeral.
+Codex CLI flags locally. It also checks the CLI configuration and local MCP catalog. It does not test
+authentication, live dispatch, GPU operation or model inference. Use a CLI supporting --ignore-user-config and --ephemeral.
 Set ECO_MODEL_PATH, ECO_RERANK_PATH and ECO_LLAMA_SERVER to absolute paths if
 needed. Keep prompts outside the repositories.
 
@@ -147,3 +147,32 @@ between probes. After a successful check run the local MCP diagnosis without
 --gpu-only to validate actual embedding and reranking. Inspect gpu_checks.mcp_calls
 for driver queries inside the MCP server. A successful driver probe does not
 guarantee sufficient free memory for either model.
+
+### Audit tool approvals
+
+The read-only audit server exposes only eco_context for the current project.
+It advertises readOnlyHint=true, destructiveHint=false and openWorldHint=false.
+The ordinary multi-tool server keeps its existing behavior. Internal local model
+processes, telemetry and caches are still used during retrieval.
+
+The runner requests mcp_servers.eco.tools.eco_context.approval_mode="writes"
+for the Eco arm only. This mode requires approval unless the tool has a read-only
+hint. Shell sandboxing stays read-only and approval_policy stays never. No global
+configuration is changed. Managed restrictions still apply.
+
+Both dry and live runs check the configuration before either arm. The runner
+uses codex mcp get eco --json with the experiment overrides in an empty temporary
+home and checks the audit server via initialize and tools/list. It sends no
+task during this check. config_parsed and catalog_verified should be true.
+The CLI may omit per-tool settings from the JSON, so requested_mode reports
+the submitted override. live_call_verified remains false until an actual audit
+returns confirmed reranked results.
+
+Check issues for approval_policy_never, approval_user_declined or
+approval_policy_blocked. denied_before_server_call means the client reported
+an approval failure after listing the catalog with no observed tools/call.
+Do not infer a GPU failure from a missing call. No automatic retries.
+
+References:
+- https://developers.openai.com/codex/mcp/
+- https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/mcp_tool_call.rs
