@@ -128,8 +128,12 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             current=p.stat()
             def signature(s):
                 return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+            # Windows path and handle stat may report different identity metadata.
+            # Compare like with like, and compare identity across APIs on POSIX.
+            cross_changed=(os.name!='nt' and signature(before)!=signature(opened))
             if (len(data)>250000 or len(data)!=after.st_size or
-                len({signature(s) for s in (before,opened,after,current)})!=1 or
+                before.st_size!=opened.st_size or cross_changed or
+                signature(before)!=signature(current) or signature(opened)!=signature(after) or
                 any(linked(q) for q in itertools.takewhile(lambda q:q!=root,[p,*p.parents])) or
                 not p.resolve().is_relative_to(root)):
                 stats['errors']+=1
