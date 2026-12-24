@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 import itertools
 import server
+import query_plan
 import reranker
 
 
@@ -64,10 +65,7 @@ def run(root,prompt,repeats,max_chars,show_context=False):
                 blocks_seen=meta.get("blocks_seen"),
                 index_hits=meta.get("index_hits",0),
                 index_misses=meta.get("index_misses",0),
-                explicit_matched=meta.get("explicit_matched",0),
-                explicit_candidate_files=meta.get("explicit_candidate_files",0),
-                explicit_output_files=meta.get("explicit_output_files",0),
-                explicit_missing_files=meta.get("explicit_missing_files",0),chars=len(output),
+                chars=len(output), **query_plan.coverage(meta),
                 timings_ms={k:round(v,2) for k,v in meta.get("timings_ms",{}).items()},
                 _output=output))
         start=time.perf_counter()

@@ -1,3 +1,4 @@
+import hashlib
 import content_guard
 import candidate_index
 import query_plan
@@ -82,6 +83,28 @@ def sources(root, stats):
     stats['mode']='folder'
     yield from walk(root, stats)
 
+def line_matches(name, lines, terms):
+    lower_name = name.casefold()
+    path_score = sum(t in lower_name for t in terms)
+
+    def matches():
+        for i, line in enumerate(lines):
+            lower = line.casefold()
+            score = sum(t in lower for t in terms)
+            if score or (i == 0 and path_score):
+                yield (score*3 + min(path_score, 3), -i)
+
+    return heapq.nlargest(20, matches())
+
+
+def file_scores(name, lines, blocks, terms, candidate_terms):
+    lower_name = name.casefold()
+    weight = 3*sum(t in lower_name for t in candidate_terms)
+    scores = tuple(weight + sum(t in lower for t in candidate_terms)
+                   for _, lower in blocks)
+    return scores, line_matches(name, lines, terms)
+
+
 def search(root, query, max_chars, meta, search_mode="lexical"):
     if search_mode not in ("lexical","semantic","hybrid","rerank"):
         raise ValueError("Expected lexical, semantic, hybrid or rerank")
@@ -90,7 +113,8 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     candidates=[]
     explicit={}
     matched_refs=set()
-    refs=query_plan.file_references(query)
+    parsed_refs = query_plan.file_references(query, limit=65)
+    refs = parsed_refs[:64]
     blocks_seen=0
     candidate_terms=list(dict.fromkeys(re.findall(r'\w{2,}',query[:16000].casefold())))[:256]
     block_fn=reranker.named_blocks if search_mode=='rerank' else semantic.blocks
@@ -108,7 +132,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     count = size = 0
     scan_started=perf_counter()
     block_ms=0.0
-    index_hits=index_misses=0
+    index_hits=index_misses=score_hits=0
+    scan = object()
+    score_key = hashlib.sha256(json.dumps([terms, candidate_terms]).encode()).digest()
     for idx,rel in enumerate(sources(root,stats)):
         if idx>=20000 or count>=1500 or size>=16000000:
             stats['limited']=True
@@ -162,14 +188,15 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
             block_started=perf_counter()
             is_explicit=query_plan.matches_file(name,refs)
-            blocks,reused=candidate_index.CACHE.get(root,name,sanitized.encode('utf-8'),lines,block_fn)
-            index_hits+=int(reused)
-            index_misses+=int(not reused)
-            name_lower=name.casefold()
-            path_weight=3*sum(t in name_lower for t in candidate_terms)
-            for doc,body_lower in blocks:
-                blocks_seen+=1
-                score=path_weight+sum(t in body_lower for t in candidate_terms)
+            blocks, scores, reused, scored = candidate_index.CACHE.scored(
+                root, name, sanitized.encode('utf-8'), lines, block_fn, scan, score_key,
+                lambda blocks: file_scores(name, lines, blocks, terms, candidate_terms))
+            index_hits += int(reused)
+            index_misses += int(not reused)
+            score_hits += int(scored)
+            block_scores, best_lines = scores
+            for (doc, _), score in zip(blocks, block_scores):
+                blocks_seen += 1
                 item=(score,-blocks_seen,doc)
                 if is_explicit and (name not in explicit or item>explicit[name]):
                     explicit[name]=item
@@ -178,15 +205,10 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
                 elif item>candidates[0]:
                     heapq.heapreplace(candidates,item)
             block_ms+=(perf_counter()-block_started)*1000
-        path_score = sum(t in name.casefold() for t in terms)
-        def matches():
-            for i,line in enumerate(lines):
-                lower=line.casefold()
-                score=sum(t in lower for t in terms)
-                if score or (i==0 and path_score):
-                    yield (score*3+min(path_score,3),-i)
+        else:
+            best_lines = line_matches(name, lines, terms)
         seen=set()
-        for score,neg in heapq.nlargest(20,matches()):
+        for score,neg in best_lines:
             i=-neg
             start,end=max(0,i-2),min(len(lines),i+3)
             if seen.intersection(range(start,end)):
@@ -200,7 +222,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         if len(hits)>500:
             hits=sorted(hits)[:250]
     stats["timings_ms"]={"scan_and_selection":(perf_counter()-scan_started)*1000,"block_selection":block_ms}
-    reserved=sorted(explicit.values(),reverse=True)[:min(64,semantic.LIMIT)]
+    reserved = query_plan.representatives(
+        sorted(explicit.values(), reverse=True), refs, lambda item: item[2][0],
+        min(64, semantic.LIMIT))
     selected={item[1]:item for item in reserved}
     for item in sorted(candidates,reverse=True):
         if len(selected)>=semantic.LIMIT:
@@ -210,6 +234,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     stats['explicit_matched']=len(explicit)
     stats['explicit_candidates']=sum(query_plan.matches_file(d[0],refs) for d in docs)
     stats['explicit_candidate_files']=len({d[0] for d in docs if query_plan.matches_file(d[0],refs)})
+    stats["score_hits"]=score_hits
     stats["index_hits"]=index_hits
     stats["index_misses"]=index_misses
     stats["blocks_seen"]=blocks_seen
@@ -256,23 +281,22 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     n=0
     meta["ranked_files"]=list(dict.fromkeys(h[-3] for h in sorted(hits)))
     ordered=sorted(hits)
-    adaptive=method=="rerank" and len(query)>1536 and bool(explicit)
+    adaptive = search_mode == "rerank" and method in ("rerank", "semantic") and bool(explicit)
+    limit = 4
     if adaptive:
-        # Reserve evidence from the semantic shortlist, not invented file reads.
-        best={}
-        for hit in sorted(ranked):
-            if hit[2] in explicit:
-                best.setdefault(hit[2],hit)
-        priority=list(best.values())[:8]
-        keys={(h[2],h[3]) for h in priority}
-        ordered=priority+[h for h in ordered if (h[2],h[3]) not in keys]
+        chunks, keys = query_plan.priority_chunks(ranked, ordered, explicit, refs, max_chars-190)
+        meta["chunks"] = chunks
+        n = len(chunks)
+        output = "".join(chunk + "\n\n" for chunk in chunks)
+        ordered = [hit for hit in ordered if (hit[2], hit[3]) not in keys]
+        limit = n + 4
     for *_,chunk in ordered:
         if method=="hybrid" and n<3:
             slots=min(3,len(meta["ranked_files"]))-n
             allowance=(max_chars-190-len(output))//max(1,slots)-2
             if allowance>60 and len(chunk)>allowance:
                 chunk=chunk[:allowance-1]+"…"
-        if method!="lexical" and n>=((min(12,max(4,len(explicit)+4)) if adaptive else 4) if method=="rerank" else 5):
+        if method!="lexical" and n >= (limit if method=="rerank" or adaptive else 5):
             break
         if method!="lexical" and len(chunk)>max_chars-200 and not n:
             chunk=chunk[:max_chars-201]+"…"
@@ -286,6 +310,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     returned={chunk.split("\n",1)[0].rsplit(":",1)[0] for chunk in meta["chunks"]}
     meta["explicit_output_files"]=sum(name in explicit for name in returned)
     meta["explicit_missing_files"]=max(0,len(explicit)-meta["explicit_output_files"])
+    meta["explicit_refs_limited"] = len(parsed_refs) > 64 or len(query) > 32000
     meta["explicit_requested_refs"]=len(refs)
     meta["explicit_unmatched_refs"]=len(set(refs)-matched_refs)
     meta["explicit_missing_refs"]=sum(not any(query_plan.matches_file(name,(ref,)) for name in returned) for ref in refs)
