@@ -1,4 +1,5 @@
 import os
+import hashlib
 import sys
 import json
 import tempfile
@@ -43,7 +44,7 @@ class LocalEngine(unittest.TestCase):
             self.commands.append(args)
             port=args[args.index("--port")+1]
             return real([sys.executable,"-c",FAKE,port,str(self.width)],**kw)
-        for obj in [patch.dict(os.environ,ECO_MODEL_PATH=str(self.path)),
+        for obj in [patch.object(engine,"EXPECTED",hashlib.sha256(b"GGUF").hexdigest()),patch.dict(os.environ,ECO_MODEL_PATH=str(self.path)),
                     patch.object(engine,"executable",return_value=sys.executable),
                     patch.object(engine,"gpu",return_value={"free_mib":7311}),
                     patch.object(engine.subprocess,"Popen",side_effect=fake),
@@ -96,5 +97,31 @@ class LocalEngine(unittest.TestCase):
     def test_nvidia_parse(self):
         with patch.object(engine.subprocess,"check_output",return_value="RTX 4060 Ti, 7311, 8188"):
             self.assertEqual(real_gpu()["free_mib"],7311)
+
+    def test_bad_checksum(self):
+        self.path.write_bytes(b"GGUF bad")
+        with self.assertRaisesRegex(ValueError,"SHA-256"):
+            self.e.control("start")
+        self.assertFalse(self.commands)
+
+    def test_adjacent(self):
+        local = self.path.with_name(engine.MODEL)
+        local.write_bytes(b"GGUF")
+        with patch.object(engine,"__file__",str(self.path.with_name("engine.py"))):
+            self.assertEqual(engine.model_path(),self.path)
+            with patch.dict(os.environ,ECO_MODEL_PATH=""):
+                self.assertEqual(engine.model_path(),local)
+                local.unlink()
+                with patch.dict(os.environ,LOCALAPPDATA=str(self.path.parent)):
+                    self.assertEqual(engine.model_path(),self.path.parent/"CodexEco"/"models"/engine.MODEL)
+
+    def test_measure(self):
+        import benchmark
+        with patch.object(benchmark,"gpu",return_value={"free_mib":7311}):
+            report=benchmark.measure()
+        self.assertEqual(len(report["warm_samples_ms"]),5)
+        self.assertEqual(report["dimensions"],1024)
+        self.assertEqual(len(self.commands),1)
+        self.assertFalse(report["running"])
 
 real_gpu=engine.gpu

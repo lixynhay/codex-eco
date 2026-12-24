@@ -1,5 +1,6 @@
 """One optional, process-owned llama-server per Eco MCP server."""
 import atexit
+import hashlib
 import http.client
 import json
 import math
@@ -30,9 +31,27 @@ def executable(name):
     return None
 
 
+EXPECTED = "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"
+
+
+def verify(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024*1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != EXPECTED:
+        raise ValueError("SHA-256 mismatch for official Qwen Q8_0. Launch cancelled.")
+    return digest.hexdigest()
+
+
 def model_path():
+    if os.getenv("ECO_MODEL_PATH"):
+        return Path(os.environ["ECO_MODEL_PATH"])
+    adjacent = Path(__file__).resolve().with_name(MODEL)
+    if adjacent.is_file():
+        return adjacent
     base = Path(os.getenv("LOCALAPPDATA") or Path.home())/"CodexEco"/"models"
-    return Path(os.getenv("ECO_MODEL_PATH") or base/MODEL)
+    return base/MODEL
 
 
 def gpu():
@@ -85,7 +104,7 @@ class Engine:
                     pass
             p = model_path()
             return dict(server_found=bool(executable("llama-server")), gpu=gpu(),
-                        model_present=p.is_absolute() and p.is_file(),
+                        model_path=str(p), model_present=p.is_absolute() and p.is_file(),
                         running=alive, healthy=ready, port=self.port if alive else None,
                         idle_seconds_left=max(0, round(self.deadline-time.monotonic())) if alive else 0)
 
@@ -127,6 +146,7 @@ class Engine:
         with p.open("rb") as f:
             if f.read(4) != b"GGUF":
                 raise ValueError("Invalid GGUF header")
+        verify(p)
         card = gpu()
         if not card or card["free_mib"] < 1536:
             raise RuntimeError("Need GPU 0 with at least 1536 MiB free according to nvidia-smi")
@@ -179,7 +199,10 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", action="store_true", help="Run a local embedding and unload")
+    parser.add_argument("--verify", action="store_true", help="Check official Q8_0 SHA-256")
     options = parser.parse_args()
+    if options.verify:
+        print(json.dumps({"sha256":verify(model_path())}))
     print(json.dumps(ENGINE.status()))
     if options.test:
         try:

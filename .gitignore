@@ -31,3 +31,6 @@ htmlcov/
 .python-version
 .idea/
 .vscode/
+
+# Local model weights
+*.gguf
