@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 import reranker as rr
 import server
 
@@ -73,3 +73,23 @@ class Rerank(unittest.TestCase):
             server.call("eco_context",dict(self.args,search_mode="semantic"))
         for folder in ("vectors","vectors_names"):
             self.assertTrue(list((self.root/"data"/folder).glob("*.sqlite3")))
+
+    def test_launch_cleanup(self):
+        for fail_ids in (True, False):
+            with self.subTest(fail_ids=fail_ids):
+                ctx=MagicMock()
+                proc=MagicMock()
+                ctx.__enter__.return_value=(12345,proc)
+                model=self.root/"model.gguf"
+                model.touch()
+                with patch.object(rr,"model_path",return_value=model), patch.object(
+                        rr.engine,"gpu",return_value={"free_mib":4096}), patch.object(
+                        rr,"local",return_value=ctx), patch.object(
+                        rr,"init_ids",side_effect=ValueError("test") if fail_ids else None), patch.object(
+                        rr,"probe",return_value=[{"passed":False}]):
+                    with self.assertRaises(ValueError):
+                        self.instance.launch()
+                ctx.__exit__.assert_called_once_with(None,None,None)
+                self.assertIsNone(self.instance.proc)
+                self.assertIsNone(self.instance.ctx)
+                self.assertIsNone(self.instance.port)
