@@ -53,14 +53,20 @@ def rank(root, docs, query, engine, stats):
             if time.monotonic()>deadline:
                 raise TimeoutError("Index budget")
             return unit(engine.embed(s))
+        timings=stats.setdefault("timings_ms",{})
+        phase=time.perf_counter()
         q = encode(prompt)
+        timings["query_embedding"]=(time.perf_counter()-phase)*1000
+        lookup_ms=embedding_ms=0.0
         hits=[]
         active=set()
         writes=0
         for name,start,chunk,text in docs:
             key=sha256((EXPECTED+"\0v1\0"+text).encode()).digest()
             active.add(key)
+            phase=time.perf_counter()
             row=db.execute("SELECT v FROM vectors WHERE k=?",(key,)).fetchone()
+            lookup_ms+=(time.perf_counter()-phase)*1000
             vector=None
             if row:
                 try:
@@ -69,7 +75,9 @@ def rank(root, docs, query, engine, stats):
                 except (ValueError,TypeError,struct.error):
                     pass
             if vector is None:
+                phase=time.perf_counter()
                 vector=encode(text)
+                embedding_ms+=(time.perf_counter()-phase)*1000
                 db.execute("INSERT OR REPLACE INTO vectors VALUES (?,?)",(key,PACK.pack(*vector)))
                 writes+=1
                 if writes%8==0:
@@ -83,4 +91,6 @@ def rank(root, docs, query, engine, stats):
             # Bound cache growth without treating unselected blocks as deleted.
             db.execute("DELETE FROM vectors WHERE rowid IN (SELECT rowid FROM vectors ORDER BY rowid DESC LIMIT -1 OFFSET 8192)")
         db.commit()
+        timings["cache_lookup"]=lookup_ms
+        timings["document_embedding"]=embedding_ms
     return hits
