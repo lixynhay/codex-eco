@@ -7,7 +7,7 @@ from time import perf_counter
 import json, sys, pathlib, subprocess, re
 import os, stat, itertools, collections, heapq, shutil
 
-EXT = set(".py .ts .tsx .js .jsx .go .rs .java .cs .cpp .c .h .rb .php .vue .svelte .ps1 .psm1 .bat .cmd .sh .kt .kts .gradle .md".split())
+EXT = set(".py .ts .tsx .js .jsx .go .rs .java .cs .cpp .c .h .rb .php .vue .svelte .ps1 .psm1 .bat .cmd .sh .kt .kts .gradle .md .html .htm .css .scss .xml .yaml .yml .json .toml .conf .sql .rst .mdx".split())
 SKIP = set("vendor node_modules secrets credentials build dist snapshots system-images cache __pycache__".split())
 
 def eligible(rel):
@@ -16,11 +16,12 @@ def eligible(rel):
         return False
     if tuple(x.lower() for x in parts[:2]) == ('.android', 'avd'):
         return len(parts)==4 and parts[2].lower().endswith('.avd') and parts[3].lower()=='config.ini'
-    if any(x.startswith('.') or x.lower() in SKIP for x in parts):
+    workflow = len(parts)==3 and parts[:2]==('.github','workflows') and rel.suffix.lower() in ('.yml','.yaml')
+    if any((x.startswith('.') and not (workflow and i==0)) or x.lower() in SKIP for i,x in enumerate(parts)):
         return False
-    if re.search(r'password|credential|secret|private.key|access.token', rel.name, re.I):
+    if re.search(r'password|credential|secret|private.key|access.token', rel.as_posix(), re.I):
         return False
-    return rel.suffix.lower() in EXT or rel.name.lower() in ('source.properties','config.ini')
+    return rel.suffix.lower() in EXT or rel.name.lower() in ('source.properties','config.ini','dockerfile','makefile','robots.txt') or rel.name.lower().startswith('dockerfile.')
 
 def linked(p):
     s = p.lstat()
@@ -45,7 +46,7 @@ def walk(root, stats):
                         if rel.parts[0].lower()=='.android':
                             if len(rel.parts)>3 or (len(rel.parts)>1 and rel.parts[1].lower()!='avd'):
                                 continue
-                        elif entry.name.startswith('.'):
+                        elif entry.name.startswith('.') and rel.parts!=('.github',):
                             continue
                         if len(rel.parts)<10:
                             queue.append(p)
@@ -82,6 +83,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     if search_mode not in ("lexical","semantic","hybrid","rerank"):
         raise ValueError("Expected lexical, semantic, hybrid or rerank")
     docs=[]
+    candidates=[]
+    blocks_seen=0
+    candidate_terms=list(dict.fromkeys(re.findall(r'\w{2,}',query[:16000].casefold())))[:256]
     block_fn=reranker.named_blocks if search_mode=='rerank' else semantic.blocks
     reason=""
     root = pathlib.Path(root).resolve(strict=True)
@@ -121,11 +125,15 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         name = rel.as_posix()
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
             for doc in block_fn(name,lines):
-                if len(docs)>=semantic.LIMIT:
-                    reason="capacity"
-                    docs.clear()
-                    break
-                docs.append(doc)
+                blocks_seen+=1
+                name_lower=doc[0].casefold()
+                body_lower=doc[3].casefold()
+                score=sum(3*(t in name_lower)+(t in body_lower) for t in candidate_terms)
+                item=(score,-blocks_seen,doc)
+                if len(candidates)<semantic.LIMIT:
+                    heapq.heappush(candidates,item)
+                elif item>candidates[0]:
+                    heapq.heapreplace(candidates,item)
         path_score = sum(t in name.casefold() for t in terms)
         def matches():
             for i,line in enumerate(lines):
@@ -147,6 +155,9 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
                 break
         if len(hits)>500:
             hits=sorted(hits)[:250]
+    docs=[item[2] for item in sorted(candidates,key=lambda item:-item[1])]
+    stats["blocks_seen"]=blocks_seen
+    stats["prefiltered"]=blocks_seen>len(docs)
     method="lexical"
     stats["cached"]=0
     if search_mode!="lexical":
@@ -177,6 +188,8 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         suffix+=f" fallback={reason}"
     elif method!="lexical":
         suffix+=f" cached={stats['cached']}/{len(docs)}"
+    if stats["prefiltered"]:
+        suffix+=f" candidates={len(docs)}/{blocks_seen}"
     meta["search"]=method
     output=''
     meta.update(stats, files=count, chunks=[], root=str(root))
