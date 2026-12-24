@@ -1,3 +1,4 @@
+import content_guard
 import candidate_index
 import query_plan
 import reranker
@@ -129,12 +130,14 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             stats['errors']+=1
             continue
         count+=1
-        lines = source.splitlines()
+        sanitized=content_guard.redact(source)
+        stats['redacted_files']=stats.get('redacted_files',0)+int(sanitized!=source)
+        lines = sanitized.splitlines()
         name = rel.as_posix()
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
             block_started=perf_counter()
             is_explicit=query_plan.matches_file(name,refs)
-            blocks,reused=candidate_index.CACHE.get(root,name,data,lines,block_fn)
+            blocks,reused=candidate_index.CACHE.get(root,name,sanitized.encode('utf-8'),lines,block_fn)
             index_hits+=int(reused)
             index_misses+=int(not reused)
             name_lower=name.casefold()
