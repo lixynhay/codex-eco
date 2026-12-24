@@ -8,7 +8,7 @@ import os
 import sqlite3
 import uuid
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 FIELDS = "session stamp version mode failed files snippets repeated chars ms limited read_errors".split()
 SCHEMA = """CREATE TABLE IF NOT EXISTS calls(
  id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, stamp TEXT, version TEXT,
@@ -47,7 +47,7 @@ class Meter:
         self.totals.update(calls=1, failed=int(failed), snippets=len(chunks),
                            repeated=repeats, chars=len(text), ms=ms)
         row = (self.session, datetime.now(timezone.utc).isoformat(timespec="seconds"),
-               VERSION, meta.get("mode","unknown"), int(failed), meta.get("files",0),
+               VERSION, meta.get("mode","unknown")+("/semantic" if meta.get("search")=="semantic" else ""), int(failed), meta.get("files",0),
                len(chunks), repeats, len(text), round(ms,3),
                int(meta.get("limited",False)), meta.get("errors",0))
         try:

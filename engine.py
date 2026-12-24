@@ -125,16 +125,25 @@ class Engine:
 
     def expire(self):
         with self.lock:
-            if self.live() and time.monotonic() >= self.deadline:
-                self.stop()
+            if not self.live():
+                return
+            remaining = self.deadline - time.monotonic()
+            if remaining > 0:
+                # The Windows timer can fire before the monotonic deadline.
+                self.schedule_expiry(remaining)
+                return
+            self.stop()
 
-    def arm(self):
+    def schedule_expiry(self, delay):
         if self.timer:
             self.timer.cancel()
-        self.deadline = time.monotonic()+self.idle
-        self.timer = threading.Timer(self.idle, self.expire)
+        self.timer = threading.Timer(delay, self.expire)
         self.timer.daemon = True
         self.timer.start()
+
+    def arm(self):
+        self.deadline = time.monotonic()+self.idle
+        self.schedule_expiry(self.idle)
 
     def launch(self):
         exe = executable("llama-server")
@@ -170,26 +179,29 @@ class Engine:
             time.sleep(0.15)
         raise RuntimeError(f"llama-server exited ({self.proc.returncode}). Check build flags and GGUF")
 
-    def control(self, action):
-        if action == "stop":
-            return self.stop()
-        if action != "start":
-            raise ValueError("Expected start or stop")
+    def embed(self, text):
         with self.lock:
             try:
                 if not self.live():
                     self.launch()
-                reply = request(self.port, "/v1/embeddings",
-                                {"input":"Codex Eco local test","model":"local"})
+                reply = request(self.port, "/v1/embeddings", {"input":text,"model":"local"})
                 vec = reply["data"][0]["embedding"]
                 if (not self.live() or not isinstance(vec,list) or len(vec)!=1024
                         or not all(math.isfinite(x) for x in vec) or not any(vec)):
                     raise ValueError("Expected a finite nonzero 1024-dimensional vector")
                 self.arm()
-                return dict(running=True, port=self.port, dimensions=len(vec), idle_seconds=self.idle)
+                return vec
             except Exception:
                 self.stop()
                 raise
+
+    def control(self, action):
+        if action == "stop":
+            return self.stop()
+        if action != "start":
+            raise ValueError("Expected start or stop")
+        vec = self.embed("Codex Eco local test")
+        return dict(running=True, port=self.port, dimensions=len(vec), idle_seconds=self.idle)
 
 
 ENGINE = Engine()

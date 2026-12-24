@@ -1,3 +1,4 @@
+import semantic
 from engine import ENGINE
 from telemetry import Meter, VERSION
 from time import perf_counter
@@ -75,7 +76,11 @@ def sources(root, stats):
     stats['mode']='folder'
     yield from walk(root, stats)
 
-def search(root, query, max_chars, meta):
+def search(root, query, max_chars, meta, search_mode="lexical"):
+    if search_mode not in ("lexical","semantic"):
+        raise ValueError("Expected lexical or semantic")
+    docs=[]
+    reason=""
     root = pathlib.Path(root).resolve(strict=True)
     if not root.is_dir() or root==root.parent or root==pathlib.Path.home():
         raise ValueError('Choose a project directory.')
@@ -111,6 +116,13 @@ def search(root, query, max_chars, meta):
         count+=1
         lines = source.splitlines()
         name = rel.as_posix()
+        if search_mode=="semantic" and stats["mode"]=="git" and not reason:
+            for doc in semantic.blocks(name,lines):
+                if len(docs)>=semantic.LIMIT:
+                    reason="capacity"
+                    docs.clear()
+                    break
+                docs.append(doc)
         path_score = sum(t in name.casefold() for t in terms)
         def matches():
             for i,line in enumerate(lines):
@@ -132,15 +144,41 @@ def search(root, query, max_chars, meta):
                 break
         if len(hits)>500:
             hits=sorted(hits)[:250]
+    method="lexical"
+    stats["cached"]=0
+    if search_mode=="semantic":
+        if stats["mode"]!="git":
+            reason="git_required"
+        elif stats["limited"]:
+            reason="scan_limit"
+        elif not docs:
+            reason=reason or "empty"
+        else:
+            try:
+                ranked=semantic.rank(root,docs,query,ENGINE,stats)
+                hits=ranked
+                method="semantic"
+            except Exception as exc:
+                reason=type(exc).__name__[:26]
+    suffix=f" search={method}"
+    if reason:
+        suffix+=f" fallback={reason}"
+    elif method=="semantic":
+        suffix+=f" cached={stats['cached']}/{len(docs)}"
+    meta["search"]=method
     output=''
     meta.update(stats, files=count, chunks=[], root=str(root))
     n=0
     for *_,chunk in sorted(hits):
-        if len(output)+len(chunk)+2<=max_chars-150:
+        if method=="semantic" and n>=5:
+            break
+        if method=="semantic" and len(chunk)>max_chars-200 and not n:
+            chunk=chunk[:max_chars-201]+"…"
+        if len(output)+len(chunk)+2<=max_chars-190:
             output+=chunk+'\n\n'
             meta["chunks"].append(chunk)
             n+=1
-    header=(f"Eco {VERSION} mode={stats['mode']} files={count} snippets={n} "
+    header=(f"Eco {VERSION} mode={stats['mode']}{suffix} files={count} snippets={n} "
             f"errors={stats['errors']} limited={int(stats['limited'])} partial chars=00000\n")
     result=header+(output.rstrip() or 'No excerpts fit. Check keywords and scope.')
     return result.replace('chars=00000',f'chars={len(result):05}',1)
@@ -163,8 +201,8 @@ TOOLS = [
     tool("eco_model_status","Inspect local llama-server, GPU 0 and model without starting.",{}),
     tool("eco_model_control","Explicit local embedding smoke test or stop owned server.",
          {"action":{"type":"string","enum":["start","stop"]}},("action",)),
-    tool("eco_context","Search tracked code or ordinary folders. Use identifiers.",
-         dict(root=STRING,query=STRING,max_chars=dict(ID,minimum=1000,maximum=30000)),
+    tool("eco_context","Lexical by default. Explicit semantic mode embeds tracked Git snippets locally.",
+         dict(root=STRING,query=STRING,search_mode={"type":"string","enum":["lexical","semantic"]},max_chars=dict(ID,minimum=1000,maximum=30000)),
          ("root","query")),
     tool("eco_stats","Current MCP process context counters.",{}),
     tool("eco_history","Recent Eco calls across processes, newest first.",
@@ -187,7 +225,7 @@ def call(name, args):
                 raise ValueError("Expected integer max_chars")
             if not all(isinstance(args.get(k),str) for k in ("root","query")):
                 raise ValueError("Expected string root and query")
-            text = search(args["root"],args["query"],args.get("max_chars",12000),meta)
+            text = search(args["root"],args["query"],args.get("max_chars",12000),meta,args.get("search_mode","lexical"))
         else:
             func = {"eco_model_status":ENGINE.status,"eco_model_control":ENGINE.control,
                     "eco_history":meter.read,"eco_stats":meter.stats,

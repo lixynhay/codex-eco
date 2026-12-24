@@ -1,0 +1,82 @@
+"""Small tracked projects only. No raw text in the on-disk vector cache."""
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+import math
+import os
+import sqlite3
+import struct
+import time
+
+from engine import EXPECTED
+
+LIMIT = 512
+PACK = struct.Struct("<1024f")
+
+
+def blocks(name, lines):
+    for start in range(0,len(lines),10):
+        group = lines[start:start+10]
+        if not any(s.strip() for s in group):
+            continue
+        clipped = [s if len(s)<=160 else s[:159]+"…" for s in group]
+        body = "\n".join(f"{i}: {s}" for i,s in enumerate(clipped,start+1))
+        yield (name,start,f"{name}:{start+1}-{start+len(group)}\n"+body,
+               (name+"\n"+"\n".join(clipped)).encode()[:3000].decode("utf8","ignore"))
+
+
+def unit(vec):
+    if len(vec)!=1024:
+        raise ValueError("Invalid dimensions")
+    length=math.hypot(*vec)
+    if not math.isfinite(length) or length==0:
+        raise ValueError("Invalid vector")
+    return [v/length for v in vec]
+
+
+def cache(root):
+    base = os.getenv("ECO_DATA_DIR") or Path(os.getenv("LOCALAPPDATA") or
+                                            Path.home()/".local"/"share")/"CodexEco"
+    folder = Path(base)/"vectors"
+    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    file = sha256(os.fsencode(root)).hexdigest()+".sqlite3"
+    return sqlite3.connect(folder/file, timeout=0.2)
+
+
+def rank(root, docs, query, engine, stats):
+    with closing(cache(root)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS vectors(k BLOB PRIMARY KEY,v BLOB)")
+        prompt = ("Instruct: Retrieve source code or documentation relevant to the question"
+                  +"\nQuery: "+query[:512])
+        deadline = time.monotonic()+25
+        def encode(s):
+            if time.monotonic()>deadline:
+                raise TimeoutError("Index budget")
+            return unit(engine.embed(s))
+        q = encode(prompt)
+        hits=[]
+        active=set()
+        writes=0
+        for name,start,chunk,text in docs:
+            key=sha256((EXPECTED+"\0v1\0"+text).encode()).digest()
+            active.add(key)
+            row=db.execute("SELECT v FROM vectors WHERE k=?",(key,)).fetchone()
+            vector=None
+            if row:
+                try:
+                    vector=unit(PACK.unpack(row[0]))
+                    stats["cached"]+=1
+                except (ValueError,TypeError,struct.error):
+                    pass
+            if vector is None:
+                vector=encode(text)
+                db.execute("INSERT OR REPLACE INTO vectors VALUES (?,?)",(key,PACK.pack(*vector)))
+                writes+=1
+                if writes%8==0:
+                    db.commit()
+            score=math.fsum(a*b for a,b in zip(q,vector))
+            hits.append((-score,0,name,start,chunk))
+        stale=[(k,) for k, in db.execute("SELECT k FROM vectors") if k not in active]
+        db.executemany("DELETE FROM vectors WHERE k=?",stale)
+        db.commit()
+    return hits
