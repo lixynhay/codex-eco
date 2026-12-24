@@ -1,3 +1,4 @@
+import query_plan
 """Local two-slot BF16 scorer. Used only on explicit rerank calls."""
 import atexit
 from concurrent.futures import ThreadPoolExecutor
@@ -270,7 +271,7 @@ class Ranker:
                 def evaluate(hit):
                     if not self.live():
                         raise RuntimeError("Reranker exited")
-                    return score(self.port,query[:512],texts[hit[2],hit[3]])
+                    return score(self.port,query_plan.neural_query(query),texts[hit[2],hit[3]])
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     values=list(pool.map(evaluate,rows))
                 self.deadline=time.monotonic()+self.idle
