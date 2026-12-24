@@ -22,6 +22,8 @@ def run(root, prompts, modes, repeats, max_chars):
                                      fallback=" fallback=" in header,
                                      ms=ms, chars=len(output), cached=meta["cached"],
                                      blocks_seen=meta.get("blocks_seen"),
+                index_hits=meta.get("index_hits",0),
+                index_misses=meta.get("index_misses",0),
                 explicit_matched=meta.get("explicit_matched",0),
                 explicit_candidate_files=meta.get("explicit_candidate_files",0),
                 explicit_output_files=meta.get("explicit_output_files",0),
