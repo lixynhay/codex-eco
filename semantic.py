@@ -1,3 +1,4 @@
+import query_plan
 """Small tracked projects only. No raw text in the on-disk vector cache."""
 from contextlib import closing
 from hashlib import sha256
@@ -47,7 +48,7 @@ def rank(root, docs, query, engine, stats):
     with closing(cache(root,'vectors_names') if stats.get('names') else cache(root)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS vectors(k BLOB PRIMARY KEY,v BLOB)")
         prompt = ("Instruct: Retrieve source code or documentation relevant to the question"
-                  +"\nQuery: "+query[:512])
+                  +"\nQuery: "+query_plan.neural_query(query))
         deadline = time.monotonic()+25
         def encode(s):
             if time.monotonic()>deadline:
