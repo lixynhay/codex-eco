@@ -45,53 +45,66 @@ def cache(root,namespace='vectors'):
 
 
 def rank(root, docs, query, engine, stats):
-    with closing(cache(root,'vectors_names') if stats.get('names') else cache(root)) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS vectors(k BLOB PRIMARY KEY,v BLOB)")
-        prompt = ("Instruct: Retrieve source code or documentation relevant to the question"
-                  +"\nQuery: "+query_plan.neural_query(query))
-        deadline = time.monotonic()+25
-        def encode(s):
-            if time.monotonic()>deadline:
-                raise TimeoutError("Index budget")
-            return unit(engine.embed(s))
-        timings=stats.setdefault("timings_ms",{})
+    try:
+        with closing(cache(root,'vectors_names') if stats.get('names') else cache(root)) as db:
+            return rank_db(db, docs, query, engine, stats)
+    except sqlite3.DatabaseError as exc:
+        code=getattr(exc,"sqlite_errorcode",0) or 0
+        if code & 255 not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise
+        stats["cached"]=0
+        stats["cache_degraded"]=True
+        with closing(sqlite3.connect(":memory:")) as db:
+            return rank_db(db, docs, query, engine, stats)
+
+
+def rank_db(db, docs, query, engine, stats):
+    db.execute("CREATE TABLE IF NOT EXISTS vectors(k BLOB PRIMARY KEY,v BLOB)")
+    prompt = ("Instruct: Retrieve source code or documentation relevant to the question"
+              +"\nQuery: "+query_plan.neural_query(query))
+    deadline = time.monotonic()+25
+    def encode(s):
+        if time.monotonic()>deadline:
+            raise TimeoutError("Index budget")
+        return unit(engine.embed(s))
+    timings=stats.setdefault("timings_ms",{})
+    phase=time.perf_counter()
+    q = encode(prompt)
+    timings["query_embedding"]=(time.perf_counter()-phase)*1000
+    lookup_ms=embedding_ms=0.0
+    hits=[]
+    active=set()
+    writes=0
+    for name,start,chunk,text in docs:
+        key=sha256((EXPECTED+"\0v1\0"+text).encode()).digest()
+        active.add(key)
         phase=time.perf_counter()
-        q = encode(prompt)
-        timings["query_embedding"]=(time.perf_counter()-phase)*1000
-        lookup_ms=embedding_ms=0.0
-        hits=[]
-        active=set()
-        writes=0
-        for name,start,chunk,text in docs:
-            key=sha256((EXPECTED+"\0v1\0"+text).encode()).digest()
-            active.add(key)
+        row=db.execute("SELECT v FROM vectors WHERE k=?",(key,)).fetchone()
+        lookup_ms+=(time.perf_counter()-phase)*1000
+        vector=None
+        if row:
+            try:
+                vector=unit(PACK.unpack(row[0]))
+                stats["cached"]+=1
+            except (ValueError,TypeError,struct.error):
+                pass
+        if vector is None:
             phase=time.perf_counter()
-            row=db.execute("SELECT v FROM vectors WHERE k=?",(key,)).fetchone()
-            lookup_ms+=(time.perf_counter()-phase)*1000
-            vector=None
-            if row:
-                try:
-                    vector=unit(PACK.unpack(row[0]))
-                    stats["cached"]+=1
-                except (ValueError,TypeError,struct.error):
-                    pass
-            if vector is None:
-                phase=time.perf_counter()
-                vector=encode(text)
-                embedding_ms+=(time.perf_counter()-phase)*1000
-                db.execute("INSERT OR REPLACE INTO vectors VALUES (?,?)",(key,PACK.pack(*vector)))
-                writes+=1
-                if writes%8==0:
-                    db.commit()
-            score=math.fsum(a*b for a,b in zip(q,vector))
-            hits.append((-score,0,name,start,chunk))
-        if not stats.get("prefiltered"):
-            stale=[(k,) for k, in db.execute("SELECT k FROM vectors") if k not in active]
-            db.executemany("DELETE FROM vectors WHERE k=?",stale)
-        else:
-            # Bound cache growth without treating unselected blocks as deleted.
-            db.execute("DELETE FROM vectors WHERE rowid IN (SELECT rowid FROM vectors ORDER BY rowid DESC LIMIT -1 OFFSET 8192)")
-        db.commit()
-        timings["cache_lookup"]=lookup_ms
-        timings["document_embedding"]=embedding_ms
+            vector=encode(text)
+            embedding_ms+=(time.perf_counter()-phase)*1000
+            db.execute("INSERT OR REPLACE INTO vectors VALUES (?,?)",(key,PACK.pack(*vector)))
+            writes+=1
+            if writes%8==0:
+                db.commit()
+        score=math.fsum(a*b for a,b in zip(q,vector))
+        hits.append((-score,0,name,start,chunk))
+    if not stats.get("prefiltered"):
+        stale=[(k,) for k, in db.execute("SELECT k FROM vectors") if k not in active]
+        db.executemany("DELETE FROM vectors WHERE k=?",stale)
+    else:
+        # Bound cache growth without treating unselected blocks as deleted.
+        db.execute("DELETE FROM vectors WHERE rowid IN (SELECT rowid FROM vectors ORDER BY rowid DESC LIMIT -1 OFFSET 8192)")
+    db.commit()
+    timings["cache_lookup"]=lookup_ms
+    timings["document_embedding"]=embedding_ms
     return hits
