@@ -1,3 +1,5 @@
+from telemetry import Meter, VERSION
+from time import perf_counter
 import json, sys, pathlib, subprocess, re
 import os, stat, itertools, collections, heapq, shutil
 
@@ -72,7 +74,7 @@ def sources(root, stats):
     stats['mode']='folder'
     yield from walk(root, stats)
 
-def context(root, query, max_chars=12000):
+def search(root, query, max_chars, meta):
     root = pathlib.Path(root).resolve(strict=True)
     if not root.is_dir() or root==root.parent or root==pathlib.Path.home():
         raise ValueError('Choose a project directory.')
@@ -130,31 +132,99 @@ def context(root, query, max_chars=12000):
         if len(hits)>500:
             hits=sorted(hits)[:250]
     output=''
+    meta.update(stats, files=count, chunks=[], root=str(root))
     n=0
     for *_,chunk in sorted(hits):
         if len(output)+len(chunk)+2<=max_chars-150:
             output+=chunk+'\n\n'
+            meta["chunks"].append(chunk)
             n+=1
-    header=(f"Eco 0.1.1 mode={stats['mode']} files={count} snippets={n} "
+    header=(f"Eco {VERSION} mode={stats['mode']} files={count} snippets={n} "
             f"errors={stats['errors']} limited={int(stats['limited'])} partial chars=00000\n")
     result=header+(output.rstrip() or 'No excerpts fit. Check keywords and scope.')
     return result.replace('chars=00000',f'chars={len(result):05}',1)
 
+def context(root, query, max_chars=12000):
+    return search(root,query,max_chars,{})
+
+
+meter = Meter()
+
+
+def tool(name, desc, props, required=()):
+    return dict(name=name,description=desc,inputSchema=dict(
+        type="object",properties=props,required=list(required),additionalProperties=False))
+
+
+STRING = {"type":"string"}
+ID = {"type":"integer","minimum":1}
+TOOLS = [
+    tool("eco_context","Search tracked code or ordinary folders. Use identifiers.",
+         dict(root=STRING,query=STRING,max_chars=dict(ID,minimum=1000,maximum=30000)),
+         ("root","query")),
+    tool("eco_stats","Current MCP process context counters.",{}),
+    tool("eco_history","Recent Eco calls across processes, newest first.",
+         dict(limit=dict(ID,maximum=50))),
+    tool("eco_benchmark","Compare two successful Eco history IDs for the same task.",
+         dict(baseline=ID,candidate=ID),("baseline","candidate"))
+]
+
+
+def call(name, args):
+    failed = False
+    meta = {}
+    start = perf_counter()
+    try:
+        schema = next((t["inputSchema"] for t in TOOLS if t["name"]==name),None)
+        if not schema or not isinstance(args,dict) or set(args)-schema["properties"].keys():
+            raise ValueError("Unknown tool or arguments")
+        if name=="eco_context":
+            if type(args.get("max_chars",12000)) is not int:
+                raise ValueError("Expected integer max_chars")
+            if not all(isinstance(args.get(k),str) for k in ("root","query")):
+                raise ValueError("Expected string root and query")
+            text = search(args["root"],args["query"],args.get("max_chars",12000),meta)
+        else:
+            func = {"eco_history":meter.read,"eco_stats":meter.stats,
+                    "eco_benchmark":meter.benchmark}[name]
+            text = json.dumps(func(**args),separators=(",",":"))
+    except Exception as exc:
+        failed = True
+        text = str(exc) or "Tool error"
+    if name=="eco_context":
+        try:
+            meter.record(meta,text,failed,(perf_counter()-start)*1000)
+        except Exception:
+            meter.totals["unsaved"] += 1
+    return {"isError":failed,"content":[{"type":"text","text":text}]}
+
+
 def handle(m):
-    method=m.get('method'); args=m.get('params',{})
-    if method=='initialize': return {'protocolVersion':args.get('protocolVersion','2024-11-05'),'capabilities':{'tools':{}},'serverInfo':{'name':'codex-eco','version':'0.1.1'}}
-    if method=='ping': return {}
-    if method=='tools/list': return {'tools':[{'name':'eco_context','description':'Bounded lexical search of Git tracked sources or ordinary folders. Use specific identifiers.','inputSchema':{'type':'object','properties':{'root':{'type':'string'},'query':{'type':'string'},'max_chars':{'type':'integer'}},'required':['root','query']}}]}
-    if method=='tools/call' and args.get('name')=='eco_context':
-        try: return {'content':[{'type':'text','text':context(**args['arguments'])}]}
-        except Exception as e: return {'isError':True,'content':[{'type':'text','text':str(e)}]}
-    raise ValueError('Unknown method')
-if __name__=='__main__':
-    for line in sys.stdin:
-        try: m=json.loads(line)
-        except ValueError: continue
-        if 'id' not in m: continue
-        reply={'jsonrpc':'2.0','id':m['id']}
-        try: reply['result']=handle(m)
-        except Exception as e: reply['error']={'code':-32603,'message':str(e)}
+    method=m.get("method")
+    args=m.get("params",{})
+    if method=="initialize":
+        return dict(protocolVersion=args.get("protocolVersion","2024-11-05"),
+                    capabilities={"tools":{}},serverInfo=dict(name="codex-eco",version=VERSION))
+    if method=="ping":
+        return {}
+    if method=="tools/list":
+        return dict(tools=TOOLS)
+    if method=="tools/call":
+        return call(args.get("name"),args.get("arguments",{}))
+    raise ValueError("Unknown method")
+
+
+if __name__=="__main__":
+    for line in sys.stdin.buffer:
+        try:
+            m=json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(m,dict) or "id" not in m:
+            continue
+        reply=dict(jsonrpc="2.0",id=m["id"])
+        try:
+            reply["result"]=handle(m)
+        except Exception as exc:
+            reply["error"]=dict(code=-32603,message=str(exc))
         print(json.dumps(reply,ensure_ascii=True),flush=True)

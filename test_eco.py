@@ -1,3 +1,4 @@
+import os
 import json, tempfile, subprocess, sys, unittest, shutil
 from pathlib import Path
 from unittest.mock import patch
@@ -16,7 +17,7 @@ class Eco(unittest.TestCase):
             p.write_text('WinAVD запуск adb ramdisk',encoding='utf-8')
     def test_stdio(self):
         msg={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'eco_context','arguments':dict(root=str(self.root),query='WinAVD adb ramdisk')}}
-        reply=subprocess.check_output([sys.executable,server.__file__],input=(json.dumps(msg)+'\n').encode())
+        reply=subprocess.check_output([sys.executable,server.__file__],env=dict(os.environ,ECO_TELEMETRY="0"),input=(json.dumps(msg)+'\n').encode())
         text=json.loads(reply)['result']['content'][0]['text']
         print(text)
         for term in ('mode=folder','start-avd.ps1','stop-avd.bat','README.md','config.ini','source.properties','запуск'):
