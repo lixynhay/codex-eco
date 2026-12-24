@@ -76,7 +76,11 @@ def rank(root, docs, query, engine, stats):
                     db.commit()
             score=math.fsum(a*b for a,b in zip(q,vector))
             hits.append((-score,0,name,start,chunk))
-        stale=[(k,) for k, in db.execute("SELECT k FROM vectors") if k not in active]
-        db.executemany("DELETE FROM vectors WHERE k=?",stale)
+        if not stats.get("prefiltered"):
+            stale=[(k,) for k, in db.execute("SELECT k FROM vectors") if k not in active]
+            db.executemany("DELETE FROM vectors WHERE k=?",stale)
+        else:
+            # Bound cache growth without treating unselected blocks as deleted.
+            db.execute("DELETE FROM vectors WHERE rowid IN (SELECT rowid FROM vectors ORDER BY rowid DESC LIMIT -1 OFFSET 8192)")
         db.commit()
     return hits
