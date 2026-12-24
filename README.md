@@ -40,7 +40,20 @@ Neural modes operate on small Git repositories. Reranking adds Python function/c
 | Inference | CUDA-enabled `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 | Client | OpenAI Codex, local marketplace and MCP via stdio |
 
-The exact GPU driver, llama.cpp build and full hardware specification of the release benchmark are not recorded here. Linux GPU inference, macOS and other accelerators are not validated by these results.
+### Local test workstation
+
+| Component | Tested configuration |
+| --- | --- |
+| OS | Windows 11 Pro 26H2 x64, build 26300.10251 |
+| Python | 3.12.10, 64-bit |
+| GPU | NVIDIA GeForce RTX 4060 Ti, 8 GB (8188 MiB reported) |
+| System RAM | 15.83 GiB usable |
+| NVIDIA driver | 621.47 |
+| CUDA | 13.5 reported by NVIDIA driver; standalone CUDA Toolkit not installed |
+| llama.cpp | 1.2.0-dev, build 13678, commit `8fc662071` |
+| CPU | Not recorded |
+
+Linux GPU inference, macOS and other accelerators are not validated by these results.
 
 ## Quick start (Windows)
 
@@ -102,6 +115,8 @@ Warm retrieval results from that development regression run:
 | Rerank | 378.86 ms | 405.04 ms | 8/12 | 6/12 | Not reported here |
 
 Latency was measured over 24 requests per mode; quality counts refer to one pass of 12 questions. These are development-set results, not an independent benchmark. Warm latency excludes Codex processing and app-server transport. Hardware and workloads affect results.
+
+The preview also reported a cold run of 8.28 s, approximately 3532 MiB additional sampled GPU memory and approximately 3 GiB combined process RAM. GPU memory is a device-wide sampled delta, not an exact allocation or minimum requirement.
 
 Post-install validation reported 40 passing unit tests, discovery of all six MCP tools, two successful rerank calls and 153/153 cached vectors on the repeated call. Model shutdown was also verified. See [release notes](RELEASE-0.6.0.md) for methodology and limitations.
 
