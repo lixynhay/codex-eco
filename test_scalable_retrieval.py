@@ -35,3 +35,22 @@ class ScalableRetrieval(unittest.TestCase):
             self.assertIn("candidates=512/521",result)
             self.assertNotIn("fallback=",result)
             self.assertIn("z.py",result)
+
+    def test_explicit_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            names=[f"unit{i}.py" for i in range(6)]
+            for name in names:
+                (root/name).write_text("value = 1\n",encoding="utf-8")
+            def sources(root,stats):
+                stats["mode"]="git"
+                return list(map(Path,names))
+            def rank(root,docs,query,engine,stats):
+                return [(i,0,d[0],d[1],d[2]) for i,d in enumerate(docs)]
+            with patch("server.sources",side_effect=sources), patch("server.semantic.rank",side_effect=rank), patch("server.reranker.RANKER.order",side_effect=lambda ranked,docs,query: ranked[:1]):
+                meta={}
+                result=server.search(root,"Review "+" ".join(names)+" detail"*300,12000,meta,"rerank")
+            self.assertEqual(meta["explicit_candidate_files"],6)
+            self.assertEqual(meta["explicit_output_files"],6)
+            self.assertEqual(meta["explicit_missing_files"],0)
+            self.assertLessEqual(len(result),12000)
