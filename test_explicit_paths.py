@@ -23,3 +23,21 @@ class ExplicitPaths(unittest.TestCase):
 
     def test_case(self):
         self.assertEqual(matches_file("module.py",file_references("Module.py")),os.name=="nt")
+
+    def test_missing_references(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import server
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"sample.py").write_text("sample = 1",encoding="utf-8")
+            def sources(root,stats):
+                stats["mode"]="git"
+                return [Path("sample.py")]
+            with patch.object(server,"sources",side_effect=sources):
+                meta={}
+                server.search(root,"sample.py missing.py",4000,meta,"lexical")
+            self.assertEqual(meta["explicit_requested_refs"],2)
+            self.assertEqual(meta["explicit_unmatched_refs"],1)
+            self.assertEqual(meta["explicit_missing_refs"],1)
