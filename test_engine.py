@@ -110,7 +110,8 @@ class LocalEngine(unittest.TestCase):
         with patch.object(engine,"__file__",str(self.path.with_name("engine.py"))):
             self.assertEqual(engine.model_path(),self.path)
             with patch.dict(os.environ,ECO_MODEL_PATH=""):
-                self.assertEqual(engine.model_path(),local)
+                # Windows temp paths may use an 8.3 alias; compare file identity.
+                self.assertTrue(engine.model_path().samefile(local))
                 local.unlink()
                 with patch.dict(os.environ,LOCALAPPDATA=str(self.path.parent)):
                     self.assertEqual(engine.model_path(),self.path.parent/"CodexEco"/"models"/engine.MODEL)
