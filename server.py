@@ -1,3 +1,4 @@
+import query_plan
 import reranker
 import hybrid
 import semantic
@@ -85,6 +86,8 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     started=perf_counter()
     docs=[]
     candidates=[]
+    explicit={}
+    refs=query_plan.file_references(query)
     blocks_seen=0
     candidate_terms=list(dict.fromkeys(re.findall(r'\w{2,}',query[:16000].casefold())))[:256]
     block_fn=reranker.named_blocks if search_mode=='rerank' else semantic.blocks
@@ -128,12 +131,15 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         name = rel.as_posix()
         if search_mode!="lexical" and stats["mode"]=="git" and not reason:
             block_started=perf_counter()
+            is_explicit=query_plan.matches_file(name,refs)
             for doc in block_fn(name,lines):
                 blocks_seen+=1
                 name_lower=doc[0].casefold()
                 body_lower=doc[3].casefold()
                 score=sum(3*(t in name_lower)+(t in body_lower) for t in candidate_terms)
                 item=(score,-blocks_seen,doc)
+                if is_explicit and (name not in explicit or item>explicit[name]):
+                    explicit[name]=item
                 if len(candidates)<semantic.LIMIT:
                     heapq.heappush(candidates,item)
                 elif item>candidates[0]:
@@ -161,7 +167,16 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         if len(hits)>500:
             hits=sorted(hits)[:250]
     stats["timings_ms"]={"scan_and_selection":(perf_counter()-scan_started)*1000,"block_selection":block_ms}
-    docs=[item[2] for item in sorted(candidates,key=lambda item:-item[1])]
+    reserved=sorted(explicit.values(),reverse=True)[:min(64,semantic.LIMIT)]
+    selected={item[1]:item for item in reserved}
+    for item in sorted(candidates,reverse=True):
+        if len(selected)>=semantic.LIMIT:
+            break
+        selected[item[1]]=item
+    docs=[item[2] for item in sorted(selected.values(),key=lambda item:-item[1])]
+    stats['explicit_matched']=len(explicit)
+    stats['explicit_candidates']=sum(query_plan.matches_file(d[0],refs) for d in docs)
+    stats['explicit_candidate_files']=len({d[0] for d in docs if query_plan.matches_file(d[0],refs)})
     stats["blocks_seen"]=blocks_seen
     stats["prefiltered"]=blocks_seen>len(docs)
     method="lexical"
