@@ -45,9 +45,10 @@ def cache(root,namespace='vectors'):
 
 
 def rank(root, docs, query, engine, stats):
+    deadline = time.monotonic()+25
     try:
         with closing(cache(root,'vectors_names') if stats.get('names') else cache(root)) as db:
-            return rank_db(db, docs, query, engine, stats)
+            return rank_db(db, docs, query, engine, stats, deadline)
     except sqlite3.DatabaseError as exc:
         code=getattr(exc,"sqlite_errorcode",0) or 0
         if code & 255 not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
@@ -55,18 +56,21 @@ def rank(root, docs, query, engine, stats):
         stats["cached"]=0
         stats["cache_degraded"]=True
         with closing(sqlite3.connect(":memory:")) as db:
-            return rank_db(db, docs, query, engine, stats)
+            return rank_db(db, docs, query, engine, stats, deadline)
 
 
-def rank_db(db, docs, query, engine, stats):
+def rank_db(db, docs, query, engine, stats, deadline):
     db.execute("CREATE TABLE IF NOT EXISTS vectors(k BLOB PRIMARY KEY,v BLOB)")
     prompt = ("Instruct: Retrieve source code or documentation relevant to the question"
               +"\nQuery: "+query_plan.neural_query(query))
-    deadline = time.monotonic()+25
-    def encode(s):
-        if time.monotonic()>deadline:
+    def check_budget():
+        if time.monotonic()>=deadline:
             raise TimeoutError("Index budget")
-        return unit(engine.embed(s))
+    def encode(s):
+        check_budget()
+        vector=unit(engine.embed(s))
+        check_budget()
+        return vector
     timings=stats.setdefault("timings_ms",{})
     phase=time.perf_counter()
     q = encode(prompt)
@@ -76,6 +80,7 @@ def rank_db(db, docs, query, engine, stats):
     active=set()
     writes=0
     for name,start,chunk,text in docs:
+        check_budget()
         key=sha256((EXPECTED+"\0v1\0"+text).encode()).digest()
         active.add(key)
         phase=time.perf_counter()
@@ -104,7 +109,9 @@ def rank_db(db, docs, query, engine, stats):
     else:
         # Bound cache growth without treating unselected blocks as deleted.
         db.execute("DELETE FROM vectors WHERE rowid IN (SELECT rowid FROM vectors ORDER BY rowid DESC LIMIT -1 OFFSET 8192)")
+    check_budget()
     db.commit()
+    check_budget()
     timings["cache_lookup"]=lookup_ms
     timings["document_embedding"]=embedding_ms
     return hits
