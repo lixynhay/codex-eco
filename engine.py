@@ -146,6 +146,19 @@ class Engine:
         self.schedule_expiry(self.idle)
 
     def launch(self):
+        with self.lock:
+            if self.live():
+                self.arm()
+                return
+            self.stop()
+            try:
+                self._launch()
+                self.arm()
+            except BaseException:
+                self.stop()
+                raise
+
+    def _launch(self):
         exe = executable("llama-server")
         if not exe:
             raise RuntimeError("Set ECO_LLAMA_SERVER to the absolute llama-server executable")
