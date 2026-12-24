@@ -55,8 +55,8 @@ needed. Keep prompts outside the repositories.
 
     python codex_ab_test.py --root ../demo --prompt-file ../audit.txt --run --answers-dir ../private-review
 
-Only use --run when authorized to submit the task and project context to Codex
-and consume quota for two runs. For reproducibility pass --model with an available
+Use --run only with authorization to submit the task and project context to Codex
+and consume quota for the selected runs. For reproducibility pass --model with an available
 model identifier and --effort low, medium or high. Default effort is medium.
 Use --eco-first for the opposite order. There are no automatic experiment retries.
 A failure can still consume tokens. Default timeout is 900 seconds per arm.
@@ -66,7 +66,7 @@ The runner checks HEAD and tracked changes before and after each arm. Untracked
 and ignored files are outside that check. The optional new answer directory must
 be outside both projects. Keep baseline.md and eco.md private. Without that option
 the final texts are discarded. Raw JSONL is processed in memory. Only the aggregate
-report is printed to stdout. Verify the Eco arm actually produced reranked snippets.
+report is printed to stdout. The answer folder also receives per-arm JSON summaries. Verify the Eco arm actually produced reranked snippets.
 Tool counts cover completed command, MCP, generic tool, web and collaboration
 events. The runner rejects unexpected MCP, web or collaboration calls and file
 change events. Unrecognized event types may not be counted.
@@ -77,3 +77,24 @@ Elapsed time includes startup. Token differences do not measure quota percentage
 A completed comparison leaves quality_verified false. Review both answers against
 the same checklist for grounded file references, coverage, risks, actionable steps
 and unsupported claims. Compare costs only alongside the assessments.
+
+### Diagnose or repeat just Eco
+
+    python codex_ab_test.py --root ../demo --prompt-file ../audit.txt --eco-only --answers-dir ../private-retry
+
+Add --run to submit one Eco audit. The original baseline and answer folder stay
+untouched. Use a new directory. No paired savings are computed for a standalone
+retry. Older runs used different audit instructions. Treat their numbers as
+historical context only. For a controlled comparison, run both arms with the
+same current instructions and the same model, checkout and effort.
+
+Audit mode exposes only eco_context, scoped to the current project. A temporary
+per-run trace records actual retrieval modes, fallback categories, errors and
+snippet counts. It contains no prompts, arguments, excerpts or filenames.
+The runner checks completed Eco calls against server records. An absent CLI text
+header is acceptable with matching server evidence. Failed calls, contradictory
+headers, empty results and fallback do not count as successful reranking.
+Known resource discovery calls are counted separately from unrelated MCP tools.
+Inspect mcp and server in the Eco metrics, including for invalid experiments.
+Per-arm JSON files contain aggregate counters and issues after parsing and
+tracked-file validation. Keep answer markdown private.

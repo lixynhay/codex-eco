@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import codex_ab_test as ab
+import server
 
 
 def stream(eco=False, header="Eco 1 mode=git search=rerank snippets=2 errors=0"):
@@ -33,7 +34,7 @@ class Audit(unittest.TestCase):
         prompt = base / "prompt.txt"
         prompt.write_text("PRIVATE пример", encoding="utf-8-sig")
         self.args = argparse.Namespace(root=self.root, prompt_file=prompt, model="demo",
-            effort="medium", timeout=60, answers_dir=base/"answers", run=True, eco_first=False)
+            effort="medium", timeout=60, answers_dir=base/"answers", run=True, eco_first=False, eco_only=False)
         self.calls = []
         self.report = {}
         for mock in (patch.object(ab, "snapshot", return_value=b"stable"),
@@ -50,7 +51,21 @@ class Audit(unittest.TestCase):
             data = b"codex-cli 1.0"
         else:
             self.calls.append((cmd, kwargs))
-            data = stream(any("mcp_servers.eco.command" in x for x in cmd))
+            eco = any("mcp_servers.eco.command" in x for x in cmd)
+            if eco:
+                config = next(x for x in cmd if x.startswith("mcp_servers.eco.args="))
+                self.trace = Path(config.split("'--audit-trace','")[1].split("'")[0])
+
+                def search(root, query, budget, meta, mode):
+                    meta.update(search="rerank", chunks=["PRIVATE"])
+                    return "PRIVATE"
+
+                with patch.object(server, "search", search), patch.object(server.meter, "record"):
+                    response = server.call("eco_context", dict(root=".", query="PRIVATE",
+                                           search_mode="rerank"), self.trace)
+                self.assertFalse(response["isError"])
+                self.assertNotIn("PRIVATE", self.trace.read_text())
+            data = stream(eco)
         return subprocess.CompletedProcess(cmd, 0, stdout=data)
 
     def test_pair(self):
@@ -116,3 +131,67 @@ class Audit(unittest.TestCase):
         with self.assertRaises(ab.Invalid):
             ab.run(self.args, self.report)
         self.assertFalse(self.calls)
+
+    def test_eco_only(self):
+        self.args.eco_only = True
+        ab.run(self.args, self.report)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.report["order"], ["eco"])
+        self.assertEqual(self.report["eco"]["server"]["modes"]["rerank"], 1)
+        self.assertNotIn("baseline", self.report)
+        self.assertNotIn("comparison", self.report)
+        self.assertFalse(self.trace.exists())
+        self.assertTrue((self.args.answers_dir/"eco.md").is_file())
+        summary = (self.args.answers_dir/"eco.json").read_text()
+        self.assertNotIn("PRIVATE", summary)
+        self.assertEqual(json.loads(summary)["metrics"], self.report["eco"])
+
+    def test_hidden_header_needs_server_confirmation(self):
+        row, _ = ab.parse(stream(True, "wrapped result"))
+        self.assertEqual(row["mcp"]["eco_header_missing"], 1)
+        trace = self.root / "trace"
+        trace.touch()
+        ab.verify_server(row, trace)
+        self.assertIn("server_call_count_mismatch", ab.issues("eco", row))
+        record = server.audit_record(dict(search="rerank", chunks=["PRIVATE"]), False)
+        trace.write_text(json.dumps(record))
+        ab.verify_server(row, trace)
+        self.assertFalse(ab.issues("eco", row))
+
+    def test_server_fallback_overrules_cli_header(self):
+        row, _ = ab.parse(stream(True))
+        trace = self.root / "trace"
+        event = server.audit_record(dict(search="semantic", chunks=["PRIVATE"],
+                                         fallback_reason="rank_TimeoutError"), False)
+        trace.write_text(json.dumps(event))
+        ab.verify_server(row, trace)
+        self.assertEqual(row["server"]["fallbacks"], {"rank_TimeoutError": 1})
+        self.assertIn("rerank_missing_or_fallback", ab.issues("eco", row))
+        self.assertNotIn("PRIVATE", str(row))
+
+    def test_discovery_and_other_servers(self):
+        def event(name, tool):
+            item = dict(type="mcp_tool_call", server=name, tool=tool, arguments="PRIVATE")
+            return (json.dumps(dict(type="item.completed", item=item))+"\n").encode()
+        raw = event("eco", "resources/list") + event("eco", "list_mcp_resource_templates")
+        row, _ = ab.parse(raw + stream(True))
+        self.assertEqual(row["mcp"]["discovery"], 2)
+        self.assertNotIn("unexpected_mcp", ab.issues("eco", row))
+        row, _ = ab.parse(event("PRIVATE", "resources/list") + stream(True))
+        self.assertIn("unexpected_mcp", ab.issues("eco", row))
+        self.assertNotIn("PRIVATE", str(row))
+
+    def test_trace_failure_privacy(self):
+        trace = self.root / "trace"
+        response = server.call("eco_context", dict(root=".", query=123), trace)
+        self.assertTrue(response["isError"])
+        self.assertTrue(json.loads(trace.read_text())["failed"])
+        record = server.audit_record(dict(search="PRIVATE", fallback_reason="PRIVATE"), True)
+        self.assertNotIn("PRIVATE", str(record))
+
+    def test_audit_tools(self):
+        trace = self.root / "trace"
+        tools = server.handle({"method": "tools/list"}, trace)["tools"]
+        self.assertEqual([t["name"] for t in tools], ["eco_context"])
+        with self.assertRaises(ValueError):
+            server.handle({"method": "tools/call", "params": {"name": "eco_history"}}, trace)
