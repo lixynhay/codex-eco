@@ -14,12 +14,39 @@ import audit_debug
 import codex_ab_test as ab
 
 
-def environment():
+def environment(*, legacy=False):
     # Keep local OS/runtime settings and the same model overrides used for audits.
     keys = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "HOME", "USER",
             "USERNAME", "PROGRAMDATA", "LANG", "LC_ALL", "SYSTEMDRIVE", "HOMEDRIVE", "HOMEPATH")
+    if not legacy:
+        keys += audit_debug.GPU_KEYS
     return {k: os.environ[k] for k in keys + audit_debug.ENV_KEYS + audit_debug.RUNTIME_KEYS
             if k in os.environ}
+
+
+def compare_gpu(root, report):
+    # Hold the interpreter, working directory and stdin policy constant for
+    # both children. Only the forwarded environment differs.
+    checks = report["gpu_checks"]
+    for label, legacy in (("previous_env", True), ("mcp_env", False)):
+        try:
+            child = subprocess.run(
+                [sys.executable, "-B", str(Path(__file__).resolve()), "--_gpu-child"],
+                cwd=root, env=environment(legacy=legacy), stdin=subprocess.DEVNULL,
+                capture_output=True, timeout=15)
+            if child.returncode:
+                checks[label] = dict(status="child_exit", child_exit_code=child.returncode)
+            else:
+                checks[label] = json.loads(child.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            checks[label] = dict(status="child_failed", fault=audit_debug.fault(exc))
+    report["added_env_keys"] = sorted(set(environment()) - set(environment(legacy=True)))
+    if checks["parent"]["status"] != "ok":
+        report["error"] = "parent_gpu_failed"
+    elif checks["mcp_env"]["status"] != "ok":
+        report["error"] = "child_gpu_failed"
+    else:
+        report.update(status="ok", stage="complete")
 
 
 def payload(query):
@@ -68,6 +95,9 @@ def probe(root, query, report, timeout=180):
             finally:
                 report["elapsed_ms"] = round((time.monotonic()-start)*1000)
                 report["progress"] = audit_debug.timeline(trace)
+                report.setdefault("gpu_checks", {})["mcp_calls"] = [
+                    step for step in report["progress"].get("steps", [])
+                    if step["stage"] == "nvidia_smi"]
         report["exit_code"] = proc.returncode
         if err:
             report["stderr_category"] = audit_debug.category(err)
@@ -113,29 +143,42 @@ def probe(root, query, report, timeout=180):
 
 
 def main():
+    if sys.argv[1:] == ["--_gpu-child"]:
+        import engine
+        print(json.dumps(engine.gpu_probe()[1]))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gpu-only", action="store_true",
+                        help="Compare GPU detection in parent and two child environments without loading models")
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--prompt-file", type=Path, help="Optional task read only by this local probe")
     args = parser.parse_args()
+    if args.gpu_only and args.prompt_file:
+        parser.error("--gpu-only does not read a prompt")
     report = dict(status="failed", stage="project", codex_requests=0,
                   python=sys.version.split()[0], platform=sys.platform)
     try:
         root = args.root.resolve(strict=True)
         if not root.is_dir():
             raise ab.Invalid("invalid_project")
-        report["stage"] = "prompt"
-        query = (args.prompt_file.read_text(encoding="utf-8-sig") if args.prompt_file
-                 else "Locate project documentation, configuration and entry points")
-        if not query.strip():
-            raise ab.Invalid("empty_query")
         report["stage"] = "environment"
         import engine
         report["environment"] = audit_debug.environment()
         report["git"] = bool(shutil.which("git"))
-        card = engine.gpu()
-        report["gpu_free_mib"] = card["free_mib"] if card else None
-        report["stage"] = "temporary_directory"
-        probe(root, query, report)
+        report["stage"] = "gpu"
+        _, parent = engine.gpu_probe()
+        report["gpu_checks"] = dict(parent=parent)
+        report["gpu_free_mib"] = parent["free_mib"]
+        if args.gpu_only:
+            compare_gpu(root, report)
+        else:
+            report["stage"] = "prompt"
+            query = (args.prompt_file.read_text(encoding="utf-8-sig") if args.prompt_file
+                     else "Locate project documentation, configuration and entry points")
+            if not query.strip():
+                raise ab.Invalid("empty_query")
+            report["stage"] = "temporary_directory"
+            probe(root, query, report)
     except ab.Invalid as exc:
         report["error"] = str(exc)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError,

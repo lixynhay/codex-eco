@@ -7,8 +7,15 @@ import time
 ENV_KEYS = ("ECO_MODEL_PATH", "ECO_RERANK_PATH", "ECO_LLAMA_SERVER", "ECO_DATA_DIR")
 RUNTIME_KEYS = ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP", "TMPDIR",
                 "LD_LIBRARY_PATH", "CUDA_PATH", "CUDA_VISIBLE_DEVICES")
+# Explicit names only. Do not copy unrelated environment variables or credentials.
+GPU_KEYS = ("PROGRAMFILES", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMW6432",
+            "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "NUMBER_OF_PROCESSORS",
+            "OS", "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES",
+            "CUDA_DEVICE_ORDER", "CUDA_CACHE_PATH")
+WINDOWS_KEYS = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PROGRAMDATA", "SYSTEMDRIVE",
+                "PATHEXT", "HOMEDRIVE", "HOMEPATH", "USERNAME")
 ACTIVE = ContextVar("audit_trace", default=None)
-STAGES = ("embedding_verify", "embedding_gpu", "embedding_spawn", "embedding_ready",
+STAGES = ("nvidia_smi", "embedding_verify", "embedding_gpu", "embedding_spawn", "embedding_ready",
           "rerank_verify", "rerank_gpu", "rerank_spawn", "rerank_ready", "tokenizer",
           "self_test", "scoring", "startup", "initialize", "tools/list", "tools/call", "validate", "root",
           "scan", "semantic", "rerank", "telemetry", "trace_write", "trace_saved",

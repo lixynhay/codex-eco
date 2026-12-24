@@ -71,12 +71,14 @@ def command(cli, model, effort, eco, trace, root):
             return "'" + value + "'"
 
         argv, cwd = mcp_launch(trace, root)
+        forwarded = (audit_debug.ENV_KEYS + audit_debug.RUNTIME_KEYS +
+                     audit_debug.GPU_KEYS + audit_debug.WINDOWS_KEYS)
         settings = {
             "command": literal(argv[0]),
             "args": "[" + ",".join(map(literal, argv[1:])) + "]",
             "cwd": literal(cwd),
             "enabled_tools": "['eco_context']",
-            "env_vars": "[" + ",".join(map(literal, audit_debug.ENV_KEYS + audit_debug.RUNTIME_KEYS)) + "]",
+            "env_vars": "[" + ",".join(map(literal, forwarded)) + "]",
             "tool_timeout_sec": "180",
             "required": "true",
         }

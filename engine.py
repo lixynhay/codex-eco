@@ -55,19 +55,65 @@ def model_path():
     return base/MODEL
 
 
-def gpu():
-    smi = executable("nvidia-smi")
-    if not smi:
-        return None
+def _smi_error(code, output):
+    # NVML may write the reason to either stream. Never log the driver text.
+    text = output.lower()
+    for reason, markers in (
+        ("driver_mismatch", ("driver/library version mismatch",)),
+        ("driver_unavailable", ("couldn't communicate", "driver not loaded")),
+        ("nvml_missing", ("couldn't find nvml", "could not load nvml", "nvml.dll")),
+        ("permission_denied", ("permission denied", "insufficient permissions", "access denied")),
+        ("no_device", ("no devices were found", "invalid device", "no device")),
+        ("nvml_init_failed", ("failed to initialize nvml",)),
+    ):
+        if any(marker in text for marker in markers):
+            return reason
+    return {4: "permission_denied", 9: "driver_unavailable", 12: "nvml_missing",
+            15: "device_lost"}.get(code, "nonzero_exit" if code else "invalid_output")
+
+
+def gpu_probe():
+    """Return the existing GPU record and a separate, fixed-schema diagnostic."""
+    start = time.perf_counter()
+    info = dict(status="not_found", exit_code=None, free_mib=None, total_mib=None)
+    card = None
     try:
-        data = subprocess.check_output(
-            [smi, "-i", "0", "--query-gpu=name,memory.free,memory.total",
-             "--format=csv,noheader,nounits"], timeout=4, stderr=subprocess.DEVNULL,
-            creationflags=FLAGS, text=True)
-        name, free, total = data.strip().rsplit(",", 2)
-        return dict(name=name, free_mib=int(free), total_mib=int(total))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+        smi = executable("nvidia-smi")
+        if smi:
+            # Do not let the driver consume the MCP stdio stream. Use a consistent
+            # working directory independent of the project being audited.
+            result = subprocess.run(
+                [smi, "-i", "0", "--query-gpu=name,memory.free,memory.total",
+                 "--format=csv,noheader,nounits"], timeout=4, stdin=subprocess.DEVNULL,
+                capture_output=True, creationflags=FLAGS, cwd=str(Path(smi).parent),
+                encoding="utf-8", errors="replace")
+            info.update(exit_code=result.returncode, stderr_present=bool(result.stderr.strip()))
+            output = result.stdout.strip()
+            info["status"] = _smi_error(result.returncode, result.stderr + "\n" + output)
+            if result.returncode == 0:
+                try:
+                    name, free, total = output.rsplit(",", 2)
+                    free, total = int(free), int(total)
+                    if not name or "\n" in name or not 0 <= free <= total or total <= 0:
+                        raise ValueError
+                except ValueError:
+                    if "[N/A]" in output or "N/A" in output:
+                        info["status"] = "memory_unavailable"
+                else:
+                    card = dict(name=name, free_mib=free, total_mib=total)
+                    info.update(status="ok", free_mib=free, total_mib=total)
+    except subprocess.TimeoutExpired:
+        info["status"] = "timeout"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        info.update(status="launch_failed", fault=audit_debug.fault(exc))
+    info["elapsed_ms"] = round((time.perf_counter()-start)*1000, 2)
+    return card, info
+
+
+def gpu():
+    card, info = gpu_probe()
+    audit_debug.phase("nvidia_smi", **info)
+    return card
 
 
 def request(port, route, payload=None):

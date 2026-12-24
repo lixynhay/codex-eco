@@ -124,3 +124,26 @@ eco.server.progress (or top-level progress after an early failure). Categories
 derived from error text are hints. Distinguish tool errors from client errors.
 If the local probe succeeds but the CLI never reaches tools/call, investigate
 client configuration, policy and the transport before changing model settings.
+
+### Compare GPU detection without loading models
+
+    python diagnose_mcp.py --root ../demo --gpu-only
+
+This mode runs nvidia-smi three times. It does not read a prompt, load models,
+start Codex or invoke retrieval. Compare gpu_checks.parent, previous_env and
+mcp_env. The latter two are fresh Python children using the same project and
+probe with different environment allowlists. Both use the current driver launch
+code, so previous_env reproduces only the former environment filter. The command
+succeeds when the parent and current child can both read GPU memory. A failure
+limited to previous_env does not fail this check. An all-green result cannot
+identify the cause of an earlier failure.
+
+Check status, exit_code, elapsed_ms and optional fault fields. A null exit code
+means no process result was obtained. Diagnostic categories use NVIDIA return
+codes (https://docs.nvidia.com/deploy/nvidia-smi/index.html) and selected driver
+message patterns. Driver output and variable values are excluded. added_env_keys
+lists only names forwarded by the updated filter. Available memory can differ
+between probes. After a successful check run the local MCP diagnosis without
+--gpu-only to validate actual embedding and reranking. Inspect gpu_checks.mcp_calls
+for driver queries inside the MCP server. A successful driver probe does not
+guarantee sufficient free memory for either model.
