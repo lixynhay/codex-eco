@@ -95,7 +95,8 @@ class LocalEngine(unittest.TestCase):
         self.assertFalse(self.commands)
 
     def test_nvidia_parse(self):
-        with patch.object(engine.subprocess,"check_output",return_value="RTX 4060 Ti, 7311, 8188"):
+        result = subprocess.CompletedProcess([], 0, "RTX 4060 Ti, 7311, 8188", "")
+        with patch.object(engine.subprocess, "run", return_value=result):
             self.assertEqual(real_gpu()["free_mib"],7311)
 
     def test_bad_checksum(self):
