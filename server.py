@@ -1,3 +1,4 @@
+import audit_debug
 import hashlib
 import content_guard
 import candidate_index
@@ -130,6 +131,8 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
     stats = dict(entries=0,errors=0,limited=False)
     hits = []
     count = size = 0
+    trace = audit_debug.ACTIVE.get()
+    audit_debug.mark(trace, "scan")
     scan_started=perf_counter()
     block_ms=0.0
     index_hits=index_misses=score_hits=0
@@ -252,6 +255,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             try:
                 stats["names"]=search_mode=="rerank"
                 phase=perf_counter()
+                audit_debug.mark(trace, "semantic", files=count, blocks=blocks_seen, candidates=len(docs))
                 ranked=semantic.rank(root,docs,query,ENGINE,stats)
                 stats["timings_ms"]["semantic"]=(perf_counter()-phase)*1000
                 meta["semantic_blocks"]=[h[2] for h in sorted(ranked)]
@@ -260,13 +264,16 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
                 if search_mode=="rerank":
                     try:
                         phase=perf_counter()
+                        audit_debug.mark(trace, "rerank", cached=stats["cached"])
                         hits=reranker.RANKER.order(ranked,docs,query)
                         stats["timings_ms"]["rerank"]=(perf_counter()-phase)*1000
                     except Exception as exc:
                         hits=ranked
                         method="semantic"
+                        meta["audit_fault"]=audit_debug.fault(exc)
                         reason="rank_"+type(exc).__name__[:20]
             except Exception as exc:
+                meta["audit_fault"]=audit_debug.fault(exc)
                 reason=type(exc).__name__[:26]
     suffix=f" search={method}"
     if reason:
@@ -382,6 +389,8 @@ def audit_record(meta, failed):
 def call(name, args, audit_trace=None):
     failed = False
     meta = {}
+    if audit_trace is not None:
+        audit_debug.mark(audit_trace, "validate")
     start = perf_counter()
     try:
         schema = next((t["inputSchema"] for t in TOOLS if t["name"]==name),None)
@@ -392,9 +401,15 @@ def call(name, args, audit_trace=None):
                 raise ValueError("Expected integer max_chars")
             if not all(isinstance(args.get(k),str) for k in ("root","query")):
                 raise ValueError("Expected string root and query")
+            audit_debug.mark(audit_trace, "root", requested_rerank=args.get("search_mode") == "rerank")
             if audit_trace is not None and pathlib.Path(args["root"]).resolve() != pathlib.Path.cwd().resolve():
                 raise ValueError("Audit root must match the current project")
-            text = search(args["root"],args["query"],args.get("max_chars",12000),meta,args.get("search_mode","lexical"))
+            token = audit_debug.ACTIVE.set(audit_trace)
+            try:
+                text = search(args["root"], args["query"], args.get("max_chars",12000),
+                              meta, args.get("search_mode","lexical"))
+            finally:
+                audit_debug.ACTIVE.reset(token)
         else:
             func = {"eco_model_status":model_status,"eco_model_control":model_control,
                     "eco_history":meter.read,"eco_stats":meter.stats,
@@ -402,21 +417,33 @@ def call(name, args, audit_trace=None):
             text = json.dumps(func(**args),separators=(",",":"))
     except Exception as exc:
         failed = True
-        text = str(exc) or "Tool error"
+        meta["audit_fault"] = audit_debug.fault(exc)
+        text = ("Eco error: " + meta["audit_fault"]["category"]) if audit_trace is not None else (str(exc) or "Tool error")
     if name=="eco_context":
         try:
+            audit_debug.mark(audit_trace, "telemetry", failed=failed, fault=meta.get("audit_fault"),
+                             elapsed_ms=round((perf_counter()-start)*1000),
+                             timings_ms={k:round(v, 2) for k,v in meta.get("timings_ms",{}).items()})
             meter.record(meta,text,failed,(perf_counter()-start)*1000)
         except Exception:
             meter.totals["unsaved"] += 1
         if audit_trace is not None:
-            with audit_trace.open("a", encoding="utf-8") as stream:
-                print(json.dumps(audit_record(meta, failed)), file=stream)
+            audit_debug.mark(audit_trace, "trace_write")
+            try:
+                with audit_trace.open("a", encoding="utf-8") as stream:
+                    print(json.dumps(audit_record(meta, failed)), file=stream)
+            except OSError as exc:
+                audit_debug.mark(audit_trace, "trace_write", fault=audit_debug.fault(exc))
+                raise
+            audit_debug.mark(audit_trace, "trace_saved")
     return {"isError":failed,"content":[{"type":"text","text":text}]}
 
 
 def handle(m, audit_trace=None):
     method=m.get("method")
     args=m.get("params",{})
+    if method in ("initialize", "tools/list", "tools/call"):
+        audit_debug.mark(audit_trace, method)
     if method=="initialize":
         return dict(protocolVersion=args.get("protocolVersion","2024-11-05"),
                     capabilities={"tools":{}},serverInfo=dict(name="codex-eco",version=VERSION))
@@ -437,6 +464,11 @@ if __name__=="__main__":
     trace = None
     if len(sys.argv) == 3 and sys.argv[1] == "--audit-trace":
         trace = pathlib.Path(sys.argv[2])
+        audit_debug.mark(trace, "startup")
+        try:
+            audit_debug.mark(trace, "startup", environment=audit_debug.environment())
+        except OSError as exc:
+            audit_debug.mark(trace, "startup", fault=audit_debug.fault(exc))
     for line in sys.stdin.buffer:
         try:
             m=json.loads(line)
@@ -448,5 +480,8 @@ if __name__=="__main__":
         try:
             reply["result"]=handle(m, trace)
         except Exception as exc:
-            reply["error"]=dict(code=-32603,message=str(exc))
+            audit_debug.mark(trace, "reply", fault=audit_debug.fault(exc))
+            reply["error"]=dict(code=-32603,message=audit_debug.category(exc) if trace else str(exc))
         print(json.dumps(reply,ensure_ascii=True),flush=True)
+        audit_debug.mark(trace, "reply", ok="result" in reply)
+    audit_debug.mark(trace, "shutdown")

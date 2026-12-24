@@ -98,3 +98,29 @@ Known resource discovery calls are counted separately from unrelated MCP tools.
 Inspect mcp and server in the Eco metrics, including for invalid experiments.
 Per-arm JSON files contain aggregate counters and issues after parsing and
 tracked-file validation. Keep answer markdown private.
+
+### Local MCP diagnosis without Codex
+
+    python diagnose_mcp.py --root ../demo
+
+Use a tracked Git project with supported text files. Optionally add --prompt-file
+with a local task. The default query is synthetic. The command starts the same
+Python MCP entry point and uses the project as its working directory. It sends
+initialize, tools/list and one eco_context request in rerank mode over stdio.
+It uses native local processes and the configured GPU, with a restricted set of
+environment variables. It never starts the Codex CLI. Normal Eco caches and
+telemetry settings apply. It cannot reproduce client approval or sandbox policy.
+
+Check status, stage, initialized, context_only, tool_error, server and progress.
+A successful probe requires real excerpts, confirmed reranking, a complete scan
+and a matching record. Check progress.steps in order. at_ms is relative to debug
+module startup. A missing progress file can indicate a startup or write failure.
+A tools/call step without trace_saved narrows the failure to the intervening
+stages. Check fault, errno and winerror, free_mib at model launch and the timing
+breakdown at telemetry. No raw stderr or prompt text is included in the report.
+
+For a separate authorized CLI audit, inspect eco.mcp.failures and
+eco.server.progress (or top-level progress after an early failure). Categories
+derived from error text are hints. Distinguish tool errors from client errors.
+If the local probe succeeds but the CLI never reaches tools/call, investigate
+client configuration, policy and the transport before changing model settings.
