@@ -257,9 +257,13 @@ class Ranker:
         ctx=local(engine,p,2)
         self.port,self.proc=ctx.__enter__()
         self.ctx=ctx
-        init_ids(self.port)
-        if not all(item["passed"] for item in probe(self.port)):
-            raise ValueError("BF16 relevance check failed")
+        try:
+            init_ids(self.port)
+            if not all(item["passed"] for item in probe(self.port)):
+                raise ValueError("BF16 relevance check failed")
+        except BaseException:
+            self.stop()
+            raise
 
     def order(self,ranked,docs,query):
         rows=sorted(ranked)[:8]
