@@ -120,7 +120,23 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
                 continue
             if not p.resolve().is_relative_to(root) or not p.is_file() or p.stat().st_size>250000:
                 continue
-            data = p.read_bytes()
+            before=p.stat()
+            with p.open('rb') as stream:
+                opened=os.fstat(stream.fileno())
+                data=stream.read(250001)
+                after=os.fstat(stream.fileno())
+            current=p.stat()
+            def signature(s):
+                return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+            if (len(data)>250000 or len(data)!=after.st_size or
+                len({signature(s) for s in (before,opened,after,current)})!=1 or
+                any(linked(q) for q in itertools.takewhile(lambda q:q!=root,[p,*p.parents])) or
+                not p.resolve().is_relative_to(root)):
+                stats['errors']+=1
+                continue
+            if size+len(data)>16000000:
+                stats['limited']=True
+                break
             size += len(data)
             encoding = 'utf-16' if data.startswith((b'\xff\xfe',b'\xfe\xff')) else 'utf-8-sig'
             source = data.decode(encoding)
