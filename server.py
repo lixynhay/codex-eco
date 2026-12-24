@@ -1,3 +1,4 @@
+import hybrid
 import semantic
 from engine import ENGINE
 from telemetry import Meter, VERSION
@@ -77,8 +78,8 @@ def sources(root, stats):
     yield from walk(root, stats)
 
 def search(root, query, max_chars, meta, search_mode="lexical"):
-    if search_mode not in ("lexical","semantic"):
-        raise ValueError("Expected lexical or semantic")
+    if search_mode not in ("lexical","semantic","hybrid"):
+        raise ValueError("Expected lexical, semantic or hybrid")
     docs=[]
     reason=""
     root = pathlib.Path(root).resolve(strict=True)
@@ -116,7 +117,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         count+=1
         lines = source.splitlines()
         name = rel.as_posix()
-        if search_mode=="semantic" and stats["mode"]=="git" and not reason:
+        if search_mode!="lexical" and stats["mode"]=="git" and not reason:
             for doc in semantic.blocks(name,lines):
                 if len(docs)>=semantic.LIMIT:
                     reason="capacity"
@@ -146,7 +147,7 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
             hits=sorted(hits)[:250]
     method="lexical"
     stats["cached"]=0
-    if search_mode=="semantic":
+    if search_mode!="lexical":
         if stats["mode"]!="git":
             reason="git_required"
         elif stats["limited"]:
@@ -156,23 +157,30 @@ def search(root, query, max_chars, meta, search_mode="lexical"):
         else:
             try:
                 ranked=semantic.rank(root,docs,query,ENGINE,stats)
-                hits=ranked
-                method="semantic"
+                meta["semantic_blocks"]=[h[2] for h in sorted(ranked)]
+                hits=hybrid.fuse(ranked,docs,query,meta) if search_mode=="hybrid" else ranked
+                method=search_mode
             except Exception as exc:
                 reason=type(exc).__name__[:26]
     suffix=f" search={method}"
     if reason:
         suffix+=f" fallback={reason}"
-    elif method=="semantic":
+    elif method!="lexical":
         suffix+=f" cached={stats['cached']}/{len(docs)}"
     meta["search"]=method
     output=''
     meta.update(stats, files=count, chunks=[], root=str(root))
     n=0
+    meta["ranked_files"]=list(dict.fromkeys(h[-3] for h in sorted(hits)))
     for *_,chunk in sorted(hits):
-        if method=="semantic" and n>=5:
+        if method=="hybrid" and n<3:
+            slots=min(3,len(meta["ranked_files"]))-n
+            allowance=(max_chars-190-len(output))//max(1,slots)-2
+            if allowance>60 and len(chunk)>allowance:
+                chunk=chunk[:allowance-1]+"…"
+        if method!="lexical" and n>=5:
             break
-        if method=="semantic" and len(chunk)>max_chars-200 and not n:
+        if method!="lexical" and len(chunk)>max_chars-200 and not n:
             chunk=chunk[:max_chars-201]+"…"
         if len(output)+len(chunk)+2<=max_chars-190:
             output+=chunk+'\n\n'
@@ -201,8 +209,8 @@ TOOLS = [
     tool("eco_model_status","Inspect local llama-server, GPU 0 and model without starting.",{}),
     tool("eco_model_control","Explicit local embedding smoke test or stop owned server.",
          {"action":{"type":"string","enum":["start","stop"]}},("action",)),
-    tool("eco_context","Lexical by default. Explicit semantic mode embeds tracked Git snippets locally.",
-         dict(root=STRING,query=STRING,search_mode={"type":"string","enum":["lexical","semantic"]},max_chars=dict(ID,minimum=1000,maximum=30000)),
+    tool("eco_context","Lexical by default. Explicit semantic and hybrid modes embed tracked Git snippets locally.",
+         dict(root=STRING,query=STRING,search_mode={"type":"string","enum":["lexical","semantic","hybrid"]},max_chars=dict(ID,minimum=1000,maximum=30000)),
          ("root","query")),
     tool("eco_stats","Current MCP process context counters.",{}),
     tool("eco_history","Recent Eco calls across processes, newest first.",

@@ -14,16 +14,23 @@ CASES = [
 
 def run(root):
     print("File-level check, inspect relevant lines separately.")
-    for mode in ("lexical","semantic","semantic"):
+    for mode in ("lexical","semantic","semantic","hybrid","hybrid"):
         found=0
         for query,want in CASES:
             meta={}
             start=perf_counter()
             text=server.search(root,query,4000,meta,mode)
             paths=list(dict.fromkeys(c.splitlines()[0].rsplit(":",1)[0] for c in meta["chunks"]))
+            def pos(items):
+                return items.index(want)+1 if want in items else None
+            raw=meta.get("semantic_blocks",[])
+            distinct=list(dict.fromkeys(raw))
             hit=want in paths[:3]
             found+=int(hit)
-            print(json.dumps(dict(expected=want,top3=paths[:3],hit=hit,
+            print(json.dumps(dict(mode=mode,expected=want,top3=paths[:3],hit=hit,
+                                  semantic_block_rank=pos(raw),semantic_file_rank=pos(distinct),
+                                  sparse_rank=pos(meta.get("sparse_order",[])),
+                                  before_budget=pos(meta["ranked_files"]),returned_rank=pos(paths),
                                   ms=round((perf_counter()-start)*1000,1),
                                   header=text.splitlines()[0]),ensure_ascii=True))
             if meta["search"]!=mode:
