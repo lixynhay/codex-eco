@@ -24,7 +24,8 @@ def run(root, prompts, modes, repeats, max_chars):
                                      blocks_seen=meta.get("blocks_seen"),
                                      prefiltered=meta.get("prefiltered"),
                                      snippets=len(meta["chunks"]), errors=meta["errors"],
-                                     limited=meta["limited"]))
+                                     limited=meta["limited"],
+                                     timings_ms={k:round(v,2) for k,v in meta.get("timings_ms",{}).items()}))
     finally:
         server.model_control("stop")
     return dict(schema_version=1, quality_verified=False, requests=rows)
