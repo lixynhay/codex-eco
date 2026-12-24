@@ -1,4 +1,5 @@
 """Offline end-to-end MCP stdio and SQLite regression tests."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -54,7 +55,7 @@ class MCPTransport(unittest.TestCase):
             self.assertEqual([r["id"] for r in history], [2, 1])
             self.assertEqual(comparison["delta"]["chars"], 0)
             self.assertEqual(stop, {"running": False, "reranker_running": False})
-            with sqlite3.connect(data / "telemetry.sqlite3") as db:
+            with closing(sqlite3.connect(data / "telemetry.sqlite3")) as db:
                 rows = db.execute("SELECT failed, chars, repeated FROM calls ORDER BY id").fetchall()
             self.assertEqual(len(rows), 2)
             self.assertEqual(rows[0], (0, len(first), 0))
