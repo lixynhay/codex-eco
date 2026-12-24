@@ -103,3 +103,18 @@ class Semantic(unittest.TestCase):
         self.assertNotIn("fallback=",result)
         self.assertTrue(meta["cache_degraded"])
         self.assertEqual(path.read_bytes(),damaged)
+
+    def test_budget_after_embedding(self):
+        with patch.object(semantic.time,"monotonic",side_effect=[0,0,26]):
+            with self.assertRaises(TimeoutError):
+                semantic.rank(self.root,[], "sample",server.ENGINE,{"cached":0})
+
+    def test_budget_shared_on_corruption(self):
+        import sqlite3
+        error=sqlite3.DatabaseError("test")
+        error.sqlite_errorcode=sqlite3.SQLITE_NOTADB
+        with patch.object(semantic,"cache",side_effect=error), patch.object(
+                semantic.time,"monotonic",side_effect=[0,26]):
+            with self.assertRaises(TimeoutError):
+                semantic.rank(self.root,[], "sample",server.ENGINE,{"cached":0})
+        self.embed.assert_not_called()
