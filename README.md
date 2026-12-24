@@ -1,137 +1,171 @@
-# Codex Eco 0.5.0
+# Codex Eco
 
-## Пакет обновления поверх 0.4.0
+[![Version](https://img.shields.io/badge/version-0.6.0-blue)](https://github.com/lixynhay/codex-eco/tree/v0.6.0)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)
+![MCP](https://img.shields.io/badge/protocol-MCP-555)
+![Local inference](https://img.shields.io/badge/inference-local-22863a)
 
-В архиве только изменённые и новые файлы. Скопируйте содержимое codex-eco поверх существующего проекта без удаления остальных файлов. Файл engine.py намеренно исключён, чтобы сохранить локальное исправление таймера. Самостоятельная установка из этого ZIP не поддерживается.
+**Compact, local repository context for OpenAI Codex.**
 
-### Гибридный режим
+Codex Eco is a Python MCP server and Codex plugin that retrieves relevant source excerpts within a configurable character budget. It is designed to reduce unnecessary repository context, not to replace Codex or guarantee subscription savings.
 
-Выберите search_mode="hybrid" в eco_context. По умолчанию сохраняется lexical. Режим semantic оставлен для сравнения. Гибридный режим использует тот же индекс и один вектор запроса. Для каждого файла учитывается самая высокая позиция его фрагмента в семантической выдаче. Второй список файлов строится по совпадениям в имени, каталогах и содержимом. В нём есть небольшой словарь русских основ и английских терминов. Позиции объединяются методом Reciprocal Rank Fusion с константой 8. Первые три разных файла получают долю бюджета, длинные фрагменты могут обрезаться. При сбое используется исходный лексический поиск.
+## Features
 
-### Интерпретация check_winavd.py
+- Default lexical search without models, GPU or paid APIs.
+- Optional local semantic search, hybrid retrieval and neural reranking.
+- Git-aware source selection, relative paths and line-numbered excerpts.
+- Persistent SQLite vector cache and optional local usage statistics.
+- Explicit model activation, SHA-256 verification and idle shutdown.
+- Python standard library implementation; no pip dependencies for the core.
 
-Нумерация с 1. null означает отсутствие в соответствующем списке или неприменимость.
+## Search modes
 
-- semantic_block_rank — первый блок эталонного файла среди всех блоков.
-- semantic_file_rank — позиция среди уникальных файлов по семантике.
-- sparse_rank — место по словам и пути в гибридном режиме.
-- before_budget — позиция файла перед ограничением размера ответа.
-- returned_rank — позиция среди реально выданных файлов.
+| Mode | Method | Requirements |
+| --- | --- | --- |
+| `lexical` (default) | Keyword and path matching | Python |
+| `semantic` | Cosine similarity over local embeddings | Git, llama.cpp, embedding GGUF, CUDA |
+| `hybrid` | Semantic + sparse file ranking using RRF | Same as semantic |
+| `rerank` | Semantic candidates + BF16 relevance scoring, two parallel slots | Both GGUF models and CUDA |
 
-Если semantic_file_rank не больше 3, а semantic_block_rank больше 5, повторы могли вытеснить нужный файл в старом режиме. Если before_budget не больше 3, а returned_rank отсутствует, проверьте лимиты выдачи. Если semantic_file_rank больше 3, изучите само ранжирование. Набор WinAVD использовался при разработке словаря. Для независимой проверки возьмите новые вопросы и вручную проверьте строки, на которых основан ответ.
+Neural modes operate on small Git repositories. Reranking adds Python function/class names to model input and selects up to four excerpts. On failure Eco falls back to semantic or lexical retrieval; inspect the response header.
 
-## Семантический поиск по запросу
+## Requirements and tested environments
 
-Вызовите eco_context с search_mode="semantic" для доверенного Git-проекта. Пример запроса для Codex
+| Component | Requirement / validation |
+| --- | --- |
+| Python | 3.10+ intended; automated tests verified with 3.12 |
+| OS | Windows local integration; Windows and Ubuntu offline CI verified on [PR #2](https://github.com/lixynhay/codex-eco/pull/2) |
+| Git | Required for neural retrieval and tracked-file scope |
+| GPU | NVIDIA CUDA device 0 for neural modes; not needed for lexical |
+| Inference | CUDA-enabled `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp) |
+| Client | OpenAI Codex, local marketplace and MCP via stdio |
 
-~~~text
-$eco Вызови eco_context с search_mode="semantic", max_chars=4000 и query="Где сценарий ждёт окончания загрузки гостевой системы?". Покажи заголовок и проверь найденное условие по исходнику.
-~~~
+### Local test workstation
 
-При первом запросе Eco запускает проверенную локальную модель. Запрос и выбранные фрагменты с относительными путями передаются процессу llama-server через 127.0.0.1. Таймер выгрузки продлевается при каждом вычислении вектора. После 300 секунд бездействия сервер выгружается. Для досрочной остановки используйте eco_model_control с action=stop в том же процессе MCP.
+| Component | Tested configuration |
+| --- | --- |
+| OS | Windows 11 Pro 26H2 x64, build 26300.10251 |
+| Python | 3.12.10, 64-bit |
+| GPU | NVIDIA GeForce RTX 4060 Ti, 8 GB (8188 MiB reported) |
+| System RAM | 15.83 GiB usable |
+| NVIDIA driver | 621.47 |
+| CUDA | 13.5 reported by NVIDIA driver; standalone CUDA Toolkit not installed |
+| llama.cpp | 1.2.0-dev, build 13678, commit `8fc662071` |
+| CPU | Intel Core i5-12400F |
 
-Eco перечитывает текущие рабочие версии отслеживаемых файлов. Блоки по 10 строк сравниваются по косинусному сходству. Учитываются первые 160 символов строки и до 3000 байт на вектор блока. Результат ограничен пятью фрагментами и max_chars. Совпадения не гарантируют правильность ответа. Если Git отсутствует, превышен лимит обхода или 512 блоков, возникла ошибка модели или базы, выдача помечается search=lexical fallback=... Проверка бюджета 25 секунд производится между вычислениями. Один долгий запрос может выйти за этот срок.
+Linux GPU inference, macOS and other accelerators are not validated by these results.
 
-cached=N/M означает, что N из M блоков найдены в кэше. Запрос векторизуется каждый раз. Изменённые блоки вычисляются заново, лишние записи удаляются после успешного прохода. Кэш в %LOCALAPPDATA%\CodexEco\vectors (или ECO_DATA_DIR\vectors) содержит производные данные проекта, хеши и векторы. Считайте их конфиденциальными. ECO_TELEMETRY=0 не отключает этот кэш. Для сброса остановите Eco и удалите только нужную базу в vectors.
+## Quick start (Windows)
 
-## Проверка на компьютере с WinAVD
+Clone the repository and select the release:
 
-~~~powershell
-python -B check_winavd.py C:\Android
-~~~
+```powershell
+git clone https://github.com/lixynhay/codex-eco.git
+cd codex-eco
+git checkout v0.6.0
+python -m unittest discover -v
+python configure.py
+```
 
-Сценарий проверяет три русских вопроса сначала лексически, затем дважды семантически и дважды в гибридном режиме. В конце он останавливает свой экземпляр сервера. Выводит первые три разных пути, время и заголовки. Проверка выполняется напрямую без записи в историю MCP. Первая семантическая попытка может использовать предыдущий кэш. Наличие нужного файла не доказывает, что в выдачу вошли нужные строки. Для оценки экономии Plus этих данных недостаточно.
+**Warning:** `configure.py` overwrites the repository-local `.mcp.json`. Use it for a fresh checkout only; preserve existing configuration on upgrades.
 
-## Локальная проверка llama.cpp на Windows
+The generated configuration uses the current Python executable and the absolute path to `server.py`. Register this repository as a local marketplace in Codex using the included [.agents/plugins/marketplace.json](.agents/plugins/marketplace.json), install Codex Eco and restart the client. The plugin manifest is in [.codex-plugin/plugin.json](.codex-plugin/plugin.json). Alternatively, configure the generated `eco` stdio server in an MCP-compatible client.
 
-Обычный eco_context остаётся лексическим. Он не запускает модель. Для проверки выполните в PowerShell в каталоге плагина команды ниже. Первая работает без весов.
+Example Codex prompt:
 
-~~~powershell
-python -B engine.py
-python -B -m unittest -v
-~~~
+```text
+$eco Call eco_context for the current repository with search_mode="lexical",
+query="authentication token validation", max_chars=4000.
+Inspect the relevant source lines before answering.
+```
 
-Проверка ищет llama-server.exe и nvidia-smi.exe в PATH процесса. При необходимости задайте ECO_LLAMA_SERVER с абсолютным путём к доверенному exe. Переменные PowerShell действуют только на дочерние процессы. Для установленного плагина используйте окружение MCP.
+## Optional local AI models
 
-Для реального теста нужен локальный файл модели от Qwen
-https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/tree/main
-Приоритет путей для Qwen3-Embedding-0.6B-Q8_0.gguf
+Download the exact GGUF files separately; models and executables are not bundled.
 
-1. Абсолютный ECO_MODEL_PATH. При ошибке пути другой файл не подбирается.
-2. Рядом с engine.py.
-3. %LOCALAPPDATA%\CodexEco\models.
+| Model | File |
+| --- | --- |
+| [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF) | `Qwen3-Embedding-0.6B-Q8_0.gguf` |
+| [Qwen3-Reranker-0.6B BF16](https://huggingface.co/Mungert/Qwen3-Reranker-0.6B-GGUF) | `Qwen3-Reranker-0.6B-bf16.gguf` |
 
-Для установленного плагина задайте в локальном .mcp.json поле mcpServers.eco.env.ECO_MODEL_PATH со значением C:\\codex-eco\\Qwen3-Embedding-0.6B-Q8_0.gguf (здесь обратные слеши экранированы для JSON). Сохраните прочие поля и обновите установленный плагин. Проверьте model_path через eco_model_status. Если файл лежит в корне, установщик может снова скопировать его в кэш. Веса и исполняемые файлы в архив не входят. Автоматического скачивания нет. Для каждого нового процесса llama-server Eco сверяет SHA-256 с опубликованным для официальной версии Q8_0. Другая сборка не запустится.
+Set absolute paths in the MCP server environment, or for direct PowerShell tests:
 
-~~~powershell
+```powershell
+$env:ECO_MODEL_PATH = "C:\models\Qwen3-Embedding-0.6B-Q8_0.gguf"
+$env:ECO_RERANK_PATH = "C:\models\Qwen3-Reranker-0.6B-bf16.gguf"
+$env:ECO_LLAMA_SERVER = "C:\llama.cpp\llama-server.exe"
 python -B engine.py --verify
-python -B benchmark.py
-~~~
-
-benchmark.py запускает отдельный сервер. first_ms включает SHA-256, проверку GPU, запуск и первый ответ. warm_median_ms показывает медиану пяти повторов фиксированной строки, включая обработку в Python. server_working_set_mib — рабочий набор дочернего процесса в Windows или null при недоступности. gpu_delta_mib показывает изменение свободной памяти всей карты, включая другие приложения. После остановки драйвер может освободить память с задержкой. Тест не измеряет качество поиска или расход Plus.
-
-Для одиночной проверки выполните следующую команду.
-
-~~~powershell
 python -B engine.py --test
-~~~
+python -B benchmark.py
+```
 
-Команда запускает отдельный сервер, отправляет фиксированную строку, проверяет вектор и завершает процесс. При ошибке проверьте llama-server --list-devices и llama-server --help. Диагностический вывод дочернего процесса заглушён. Параметры запуска в engine.py. CUDA0 и 99 слоёв запрашиваются явно. Вектор из 1024 конечных чисел подтверждает ответ сервера, фактическую выгрузку слоёв на GPU отдельно проверьте по журналу llama.cpp.
+For installed plugins, set these variables in the `mcpServers.eco.env` object of the local MCP configuration. Preserve other fields. Embedding defaults to a file adjacent to engine.py or the local CodexEco models directory; reranker defaults to the directory containing the embedding model.
 
-В MCP eco_model_status не загружает модель. eco_model_control принимает action=start или action=stop. Start запускает проверку и держит сервер 300 секунд после последней успешной проверки. Status таймер не продлевает. Порог 1536 МиБ свободной памяти на GPU 0 служит предварительным условием, расход не ограничивает. При обычном завершении MCP сервер останавливается. При аварийном завершении процесс может остаться. Каждый процесс MCP управляет отдельным экземпляром. Сервер слушает случайный порт 127.0.0.1 без авторизации, его могут вызывать другие локальные процессы. Не запускайте на общей машине с недоверенными пользователями.
+Both models are checksum-verified before launch. The embedding produces 1024-dimensional vectors. GPU free-memory prechecks are 1536 MiB for embedding and 2560 MiB for reranker after embedding is loaded; these are not total VRAM requirements. Both processes use independent 300-second idle timers. Use `eco_model_control` with `action="stop"` to stop both owned servers.
 
-Локальный поиск и телеметрия. Python 3.10+ со стандартным sqlite3. Для репозиториев нужен Git.
-Модели, CUDA и платные API не требуются.
+## Release validation and performance
 
-## Обновление с 0.4.0
+The v0.6.0 preview was exercised locally on Windows before installation over v0.5.0 (commit `4aa7a8b`). Both GGUF models ran simultaneously with two reranker slots. All 49 checked requests completed without errors or fallback. Both owned servers stopped after testing.
 
-1. Распакуйте архив отдельно. Проверьте git status в C:\codex-eco и сохраните незавершённые правки.
-2. Скопируйте содержимое папки codex-eco поверх исходников, включая .codex-plugin. Не удаляйте каталог проекта. Архив не содержит .mcp.json, .agents, .git и .gitignore. Существующий .mcp.json должен указывать на этот server.py. Только при новой установке выполните python configure.py, он перезаписывает .mcp.json.
-3. В корне выполните python -B -m unittest -v и git status --short. Проверьте, что файлы hybrid.py, check_winavd.py и test_hybrid.py доступны. Обновите установленный плагин в локальном marketplace и перезапустите Codex. Проверьте версию 0.5.0 и шесть инструментов.
-4. Для отката восстановите исходники 0.4.0 из сохранённой копии и обновите установленный плагин. SQLite находится отдельно.
+Warm retrieval results from that development regression run:
 
-## Что измеряется
+| Mode | Median | p95 | Evidence | Top-1 | Top-3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Semantic | 75.93 ms | 98.28 ms | 6/12 | 6/12 | 9/12 |
+| Rerank | 378.86 ms | 405.04 ms | 8/12 | 6/12 | Not reported here |
 
-- eco_context автоматически записывает одну строку на вызов, включая ошибки. Никаких дополнительных вызовов модели. Другие инструменты статистику не пополняют.
-- eco_stats возвращает итоги с запуска текущего MCP-процесса. Его границы могут отличаться от границ диалога. unsaved показывает число несохранённых вызовов.
-- eco_history принимает limit от 1 до 50 (обычно 5). Новые записи идут первыми. История объединяет проекты и процессы пользователя.
-- eco_benchmark принимает baseline и candidate, два разных ID успешных вызовов из истории. Разница равна второму значению минус первое. Отрицательный chars_change_pct означает более короткий ответ. Сопоставимость условий и полноту ответа проверяет человек.
+Latency was measured over 24 requests per mode; quality counts refer to one pass of 12 questions. These are development-set results, not an independent benchmark. Warm latency excludes Codex processing and app-server transport. Hardware and workloads affect results.
 
-Для просмотра без расхода контекста Codex откройте PowerShell в папке плагина.
+The preview also reported a cold run of 8.28 s, approximately 3532 MiB additional sampled GPU memory and approximately 3 GiB combined process RAM. GPU memory is a device-wide sampled delta, not an exact allocation or minimum requirement.
 
-~~~powershell
+Post-install validation reported 40 passing unit tests, discovery of all six MCP tools, two successful rerank calls and 153/153 cached vectors on the repeated call. Model shutdown was also verified. See [release notes](RELEASE-0.6.0.md) for methodology and limitations.
+
+## MCP tools
+
+| Tool | Purpose |
+| --- | --- |
+| `eco_context` | Retrieve bounded excerpts; root, query, optional search_mode and max_chars |
+| `eco_model_status` | Inspect model and GPU state without starting inference |
+| `eco_model_control` | Start embedding smoke test or stop both owned servers |
+| `eco_stats` | Current process counters |
+| `eco_history` | Recent local retrieval records |
+| `eco_benchmark` | Compare two successful history IDs |
+
+## Telemetry and privacy
+
+Eco does not call external inference APIs. Local model requests use loopback HTTP. Returned excerpts are sent to the connected agent, whose own data policies apply.
+
+SQLite telemetry retains up to 10,000 calls with timing, counts and mode metadata, not query text, source paths or source excerpts. Set `ECO_TELEMETRY=0` to disable telemetry; this does not disable vector caching. `ECO_DATA_DIR` changes the local storage directory. Vector caches contain derived project data and should be treated as confidential.
+
+```powershell
 python report.py --limit 5
 python report.py --compare 1 2
-~~~
+```
 
-Замените 1 и 2 на реальные ID. В отчёте stamp указан в UTC, ms измеряет время поиска до записи SQLite, chars считает символы ответа с заголовком без JSON. failed означает ошибку вызова, read_errors учитывает пропуски при чтении, limited обозначает достижение бюджета обхода. repeated считает точные повторы выданного фрагмента с теми же корнем, путём, строками и текстом среди последних 4096 уникальных фрагментов процесса. Отпечатки остаются только в памяти. Повторы не вырезаются.
+The comparison uses response characters, not actual Codex tokens or subscription usage. No verified percentage of token or quota savings is claimed.
 
-База %LOCALAPPDATA%\CodexEco\telemetry.sqlite3 сохраняет до 10 000 вызовов. Она содержит счётчики, случайный ID процесса, время, версию и режим. Запросы, пути, код и тексты ошибок не записываются. ECO_DATA_DIR меняет каталог базы. ECO_TELEMETRY=0 в окружении MCP при запуске отключает сбор. Если SQLite не может записать строку, поиск продолжает работать, пропущенная строка не восстанавливается.
+## Limitations and security
 
-## Проверка на WinAVD
+- Partial retrieval only; verify original source before editing or answering.
+- Character budget: 1,000–30,000. Neural index: up to 512 ten-line blocks.
+- Scan limits: 20,000 entries, 1,500 text files and approximately 16 MB of reads; individual files above 250,000 bytes are skipped.
+- Git scope uses tracked working-tree files; ordinary folder search can include untracked files. Name filters do not guarantee secret removal.
+- Loopback model servers have no authentication. Use trusted machines and authorized project directories only.
+- Abnormal MCP termination may leave child processes running.
+- No universal retrieval-quality, GPU compatibility or token-savings guarantee.
 
-Зафиксируйте одинаковый коммит и запрос. Вызовите eco_context с max_chars=4000 дважды подряд. Во втором вызове ожидаются повторы, если в первом найдены фрагменты и сохранён тот же процесс. Затем попробуйте 2000 и сравните ID вызовов через report.py. Проверьте, сохранились ли условия запуска, ожидания загрузки и остановки. Эти данные не охватывают вызовы shell и расход Plus.
+## Development
 
-## Поиск
+```powershell
+python -m unittest discover -v
+```
 
-Пример для корня C:\Android
+The 40-test suite covers retrieval, model lifecycle, vector caching, reranking, hybrid search and telemetry using mocked inference where appropriate. Hardware checks are separate. See [open pull requests](https://github.com/lixynhay/codex-eco/pulls) for ongoing validation work.
 
-    $eco Вызови eco_context с query="WinAVD start stop adb ramdisk emulator hw ramSize disk" и max_chars=4000. Покажи заголовок и найденные пути. Ничего не меняй.
+## Project status
 
-В Git поиск ограничен отслеживаемыми файлами. В обычной папке поиск охватывает
-и неотслеживаемые файлы, включая README, скрипты, config.ini, source.properties
-и .android/avd/*/config.ini. Правила .gitignore вне Git не применяются.
-Выбирайте только разрешённые папки. Фильтры имён не гарантируют удаления секретов.
-Фрагменты передаются агенту. Сервер не сохраняет запросы и не обращается к API.
+v0.6.0 is the current release baseline. Further validation, retrieval scalability and actual token measurement are development goals, not shipped features.
 
-По умолчанию поиск лексический. Выдача всегда частичная. Пропускаются ссылки, образы,
-снимки, ряд каталогов сборки, файлы свыше 250000 байт и неподдерживаемые форматы.
-Кодировки UTF-8 и UTF-16 с BOM. Глубина обхода обычной папки до 10 уровней.
-Бюджет поиска до 20000 записей, 1500 текстовых файлов и около 16 МБ чтения.
-limited=1 означает достижение одного из бюджетов обхода. errors учитывает ошибки
-чтения и декодирования. chars включает заголовок и текст ответа без обёртки JSON.
-max_chars от 1000 до 30000. Отсутствие совпадения не доказывает отсутствия файла.
+Issues and reproducible benchmark reports are welcome. Do not include private code, secrets or local databases in reports.
 
-Для сравнения повторите одинаковую задачу с Eco и без него в свежих диалогах
-с одной моделью и настройками. Сравните полноту ответа и объём вывода всех
-инструментов в одинаковых единицах. Это не измеряет расход подписки.
+This is an independent project, not an official OpenAI or Qwen product. Model weights and third-party tools are subject to their respective licenses. No repository license is asserted here.
