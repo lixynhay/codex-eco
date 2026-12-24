@@ -72,8 +72,11 @@ class Semantic(unittest.TestCase):
 
     def test_capacity(self):
         with patch.object(semantic,"LIMIT",1):
-            self.assertIn("fallback=capacity",self.query())
-        self.embed.assert_not_called()
+            result=self.query("WaitForBoot")
+            self.assertIn("search=semantic cached=0/1 candidates=1/2",result)
+            self.assertIn("b.ps1",result)
+            self.assertNotIn("fallback=",result)
+        self.assertEqual(self.embed.call_count,2)
 
     def test_no_git(self):
         with patch.object(server,"sources",side_effect=self.folder):
