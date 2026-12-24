@@ -119,7 +119,7 @@ def scores(port,query,docs):
     return [score(port,query,doc) for doc in docs]
 
 
-def probe(port):
+def probe(port, *, stop_on_timeout=False):
     tests=[("Which city is the capital of Italy?", "Rome is the capital of Italy.",
             "A triangle has three sides."),
            ("Как узнать длину списка в Python?", "count = len(items)",
@@ -133,6 +133,8 @@ def probe(port):
             try:
                 attempts.append(score(port,q,doc,check=True))
             except Exception as exc:
+                if stop_on_timeout and isinstance(exc,TimeoutError):
+                    raise
                 attempts.append({"error":str(exc)[:160]})
         a,b,c,d=[item.get("score") for item in attempts]
         valid=None not in (a,b,c,d)
@@ -259,7 +261,7 @@ class Ranker:
         self.ctx=ctx
         try:
             init_ids(self.port)
-            if not all(item["passed"] for item in probe(self.port)):
+            if not all(item["passed"] for item in probe(self.port,stop_on_timeout=True)):
                 raise ValueError("BF16 relevance check failed")
         except BaseException:
             self.stop()

@@ -93,3 +93,26 @@ class Rerank(unittest.TestCase):
                 self.assertIsNone(self.instance.proc)
                 self.assertIsNone(self.instance.ctx)
                 self.assertIsNone(self.instance.port)
+
+    def test_probe_timeout_stops_launch_and_falls_back(self):
+        model=self.root/"model.gguf"
+        model.touch()
+        ctx=MagicMock()
+        ctx.__enter__.return_value=(12345,MagicMock())
+        with patch.object(rr,"model_path",return_value=model), patch.object(
+                rr.engine,"gpu",return_value={"free_mib":4096}), patch.object(
+                rr,"local",return_value=ctx), patch.object(rr,"init_ids"), patch.object(
+                rr,"score",side_effect=TimeoutError()) as scorer:
+            text=server.call("eco_context",self.args)["content"][0]["text"]
+        scorer.assert_called_once()
+        ctx.__exit__.assert_called_once_with(None,None,None)
+        self.assertIsNone(self.instance.proc)
+        self.assertIn("search=semantic fallback=rank_TimeoutError",text)
+
+    def test_standalone_probe_collects_timeout_diagnostics(self):
+        with patch.object(rr,"score",side_effect=TimeoutError("timeout")):
+            checks=rr.probe(12345)
+        self.assertEqual(len(checks),4)
+        for check in checks:
+            self.assertFalse(check["passed"])
+            self.assertEqual(check["attempts"],[{"error":"timeout"}]*4)
