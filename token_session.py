@@ -63,7 +63,9 @@ def run(root,prompt,repeats,max_chars,show_context=False):
                 errors=meta["errors"],limited=meta["limited"],cached=meta["cached"],
                 blocks_seen=meta.get("blocks_seen"),
                 explicit_matched=meta.get("explicit_matched",0),
-                explicit_candidate_files=meta.get("explicit_candidate_files",0),chars=len(output),
+                explicit_candidate_files=meta.get("explicit_candidate_files",0),
+                explicit_output_files=meta.get("explicit_output_files",0),
+                explicit_missing_files=meta.get("explicit_missing_files",0),chars=len(output),
                 timings_ms={k:round(v,2) for k,v in meta.get("timings_ms",{}).items()},
                 _output=output))
         start=time.perf_counter()
